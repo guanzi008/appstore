@@ -55,6 +55,7 @@ _JOB_SECRETS_ENV = "APPSTORE_MCP_JOB_SECRETS"
 _ACTION_TOOLS = {
     "upload_workbook", "upload_packages", "capture_packages", "start_capture_packages",
     "auto_upload_packages", "start_auto_upload_packages", "submit_app_update", "delete_draft",
+    "withdraw_app_review",
 }
 _UPDATE_TEXT_FIELDS = (
     "app_name_zh", "website", "short_desc_zh", "full_desc_zh", "category_id", "developer_name",
@@ -995,6 +996,14 @@ def _tool_delete_draft(params: dict[str, Any]) -> dict[str, Any]:
     return _result_payload(result, summary="已删除选中的草稿。")
 
 
+def _tool_withdraw_app_review(params: dict[str, Any]) -> dict[str, Any]:
+    from ui.cpp_bridge import command_withdraw_app_review
+
+    detail_id = _required_text(params, "detail_id")
+    result = command_withdraw_app_review({"detail_id": detail_id}, login_context=_store_login(params))
+    return _result_payload(result, summary="已撤回所选版本的审核。")
+
+
 def _tool_generate_template(params: dict[str, Any]) -> dict[str, Any]:
     output_path_value = _ensure_string(params.get("output_path"), field_name="output_path")
     if output_path_value:
@@ -1672,7 +1681,7 @@ TOOLS: dict[str, MCPTool] = {
     ),
     "list_my_apps": MCPTool(
         name="list_my_apps",
-        description="分页查询当前商店账号的应用与草稿。支持按应用名或商店 ID 搜索，返回 app_id、detail_id 和 is_draft。",
+        description="分页查询当前账号的应用与草稿。支持按应用名或商店 ID 搜索，返回 app_id、detail_id、is_draft 和 can_withdraw_review。",
         input_schema={"type": "object", "properties": {
             "account": _ACCOUNT_FIELD, **_PAGINATION_FIELDS,
             "keyword": {"type": "string"},
@@ -1737,6 +1746,16 @@ TOOLS: dict[str, MCPTool] = {
             "account": _ACCOUNT_FIELD, "detail_id": {"type": "string"},
         }, "required": ["detail_id"], "additionalProperties": False},
         handler=_tool_delete_draft,
+        annotations={"readOnlyHint": False, "destructiveHint": True},
+    ),
+    "withdraw_app_review": MCPTool(
+        name="withdraw_app_review",
+        description="撤回指定版本的审核。选择 list_my_apps 或 get_app_workflow 返回 can_withdraw_review 为 true 的记录，执行前会重新核对其状态。",
+        input_schema={"type": "object", "properties": {
+            "account": _ACCOUNT_FIELD,
+            "detail_id": {"type": "string", "description": "要撤回审核的版本记录 ID。"},
+        }, "required": ["detail_id"], "additionalProperties": False},
+        handler=_tool_withdraw_app_review,
         annotations={"readOnlyHint": False, "destructiveHint": True},
     ),
     "generate_example_template": MCPTool(
@@ -1898,7 +1917,7 @@ def _handle_tools_call(params: dict[str, Any], available_tools: dict[str, MCPToo
     if not tool_name:
         raise MCPError("tools/call requires name", code=-32602)
     if tool_name in TOOLS and tool_name not in available_tools:
-        raise MCPError("请在偏好设置的 MCP 设置中允许投递、草稿操作和安装截图。")
+        raise MCPError("请在偏好设置的 MCP 设置中允许投递、撤回审核、草稿操作和安装截图。")
     tool = available_tools.get(tool_name)
     if tool is None:
         raise MCPError(f"unknown tool: {tool_name}", code=-32601)

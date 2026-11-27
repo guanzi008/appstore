@@ -514,6 +514,31 @@ class ClientSessionTests(unittest.TestCase):
                     self.assertEqual([call[0] for call in session.calls], ["GET"])
                 self.assertTrue(session.calls[0][1].endswith("/store-dev-app/app/draft-revision/detail"))
 
+    def test_withdraw_app_review_uses_the_store_revoke_endpoint(self) -> None:
+        for status in (52, "103"):
+            with self.subTest(status=status):
+                session = _FakeSession([
+                    _FakeResponse(json_data={"status": 200, "datas": {
+                        "app_basic_info": {"id": "pending/revision", "app_id": "published-app", "status": status},
+                    }}),
+                    _FakeResponse(json_data={"status": 200}),
+                ])
+                AppStoreClient(session=session).withdraw_app_review(" pending/revision ")
+                self.assertEqual([call[0] for call in session.calls], ["GET", "DELETE"])
+                self.assertTrue(session.calls[0][1].endswith("/store-dev-app/app/pending%2Frevision/detail"))
+                self.assertTrue(session.calls[1][1].endswith("/store-dev-app/app/pending%2Frevision/revoke"))
+                self.assertEqual(session.calls[1][2], {"timeout": REQUEST_TIMEOUT})
+
+    def test_withdraw_app_review_rejects_stale_or_mismatched_revisions(self) -> None:
+        for revision, status in (("pending", 101), ("pending", -99), ("pending", 2), ("different", 103)):
+            with self.subTest(revision=revision, status=status):
+                session = _FakeSession([_FakeResponse(json_data={"status": 200, "datas": {
+                    "app_basic_info": {"id": revision, "status": status},
+                }})])
+                with self.assertRaisesRegex(RuntimeError, "已无法撤回审核"):
+                    AppStoreClient(session=session).withdraw_app_review("pending")
+                self.assertEqual([call[0] for call in session.calls], ["GET"])
+
     def test_update_draft_posts_with_the_original_draft_id(self) -> None:
         session = _FakeSession([_FakeResponse(json_data={"status": 200})])
         client = AppStoreClient(session=session)

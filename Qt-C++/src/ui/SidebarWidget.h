@@ -31,6 +31,7 @@ signals:
     void onlineAppSelected(const QJsonObject &app);
     void updateHistoryRequested(const QString &appId, const QString &appName);
     void draftDeleteRequested(const QString &detailId, const QString &appName);
+    void reviewWithdrawRequested(const QString &detailId, const QString &appName);
     void settingsRequested();
     void mcpSettingsRequested();
 

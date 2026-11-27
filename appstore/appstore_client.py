@@ -23,6 +23,8 @@ from appstore.update_payload import (
 REQUEST_TIMEOUT = 120
 UPLOAD_PUT_TIMEOUT = 900
 UPLOAD_PUT_ATTEMPTS = 3
+# The developer portal offers review withdrawal for these two revision states.
+_WITHDRAWABLE_REVIEW_STATUSES = {"52", "103"}
 
 
 class AppLookupAmbiguousError(RuntimeError):
@@ -35,6 +37,10 @@ class PayloadBuildError(ValueError):
 
 class AppStoreProtocolError(RuntimeError):
     pass
+
+
+def can_withdraw_app_review(status: object) -> bool:
+    return str(status).strip() in _WITHDRAWABLE_REVIEW_STATUSES
 
 
 def package_family_from_install_mode(value: object) -> str:
@@ -715,6 +721,27 @@ class AppStoreClient:
             self.session.delete(f"{BASE}/store-dev-app/app/{quote(detail_id, safe='')}", timeout=REQUEST_TIMEOUT),
             "delete_draft",
         )
+
+    def withdraw_app_review(self, detail_id: str) -> None:
+        detail_id = detail_id.strip()
+        if not detail_id:
+            raise ValueError("detail_id is required")
+        basic_info = self.get_app_detail(detail_id).get("app_basic_info")
+        if (
+            not isinstance(basic_info, dict)
+            or str(basic_info.get("id") or "").strip() != detail_id
+            or not can_withdraw_app_review(basic_info.get("status"))
+        ):
+            raise RuntimeError("当前版本已无法撤回审核，请刷新我的应用后重试。")
+        payload = self._ensure_ok(
+            self.session.delete(
+                f"{BASE}/store-dev-app/app/{quote(detail_id, safe='')}/revoke",
+                timeout=REQUEST_TIMEOUT,
+            ),
+            "withdraw_app_review",
+        )
+        if not isinstance(payload, dict) or payload.get("status") != 200:
+            raise AppStoreProtocolError("商店未确认撤回结果，请刷新我的应用查看版本状态。")
 
     def submit_payload(self, payload: dict) -> dict:
         return self._write_app_payload(payload, "submit_app")

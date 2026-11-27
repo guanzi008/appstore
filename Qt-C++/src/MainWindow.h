@@ -76,6 +76,7 @@ private:
     void generatePlaceholderScreenshots();
     void selectOnlineApp(const QJsonObject &app);
     void deleteDraft(const QString &detailId, const QString &appName);
+    void withdrawAppReview(const QString &detailId, const QString &appName);
     void submitCurrentGroup(bool saveDraft = false);
 
     QString ensureManualAssetDir() const;

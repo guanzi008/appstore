@@ -73,7 +73,7 @@ class MCPNetworkTests(unittest.TestCase):
         self.assertEqual(self.request(port, path, {"jsonrpc": "2.0", "method": "notifications/initialized"}, headers), (202, None))
         status, listing = self.request(port, path, self.rpc("tools/list"), headers)
         self.assertEqual(status, 200)
-        self.assertEqual(len(listing["result"]["tools"]), 20)
+        self.assertEqual(len(listing["result"]["tools"]), 21)
         self.assertEqual(self.request(port, path), (405, None))
 
     def test_streamable_http_modern_header_validation(self) -> None:
@@ -109,7 +109,7 @@ class MCPNetworkTests(unittest.TestCase):
             self.assertEqual(len(listing["result"]["tools"]), 12)
             store.save(UIPreferences(mcp_enabled=True, mcp_allow_actions=True, mcp_http_token="http-test"))
             _, listing = self.request(port, path, request, auth)
-            self.assertEqual(len(listing["result"]["tools"]), 20)
+            self.assertEqual(len(listing["result"]["tools"]), 21)
 
     def test_sse_endpoint_and_session_handshake(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

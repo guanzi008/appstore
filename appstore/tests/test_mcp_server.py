@@ -136,14 +136,15 @@ class MCPServerTests(unittest.TestCase):
             self.assertIn("generate_example_template", tool_names)
             self.assertIn("upload_packages", tool_names)
             self.assertIn("auto_upload_packages", tool_names)
-            self.assertEqual(len(tool_names), 20)
+            self.assertEqual(len(tool_names), 21)
             self.assertTrue({
                 "list_my_apps", "get_app_workflow", "get_app_history_notes", "prepare_app_update",
-                "preprocess_assets", "submit_app_update", "delete_draft",
+                "preprocess_assets", "submit_app_update", "delete_draft", "withdraw_app_review",
             }.issubset(tool_names))
             annotations = {tool["name"]: tool.get("annotations", {}) for tool in tools_response["result"]["tools"]}
             self.assertTrue(annotations["get_app_history_notes"]["readOnlyHint"])
             self.assertTrue(annotations["delete_draft"]["destructiveHint"])
+            self.assertTrue(annotations["withdraw_app_review"]["destructiveHint"])
 
             inspect_response = self._request(
                 process,
@@ -448,9 +449,10 @@ class MCPServerTests(unittest.TestCase):
                 self.assertNotIn("upload_packages", available)
                 self.assertNotIn("submit_app_update", available)
                 self.assertNotIn("delete_draft", available)
+                self.assertNotIn("withdraw_app_review", available)
 
                 denied = self._request(process, {
-                    "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "upload_packages"},
+                    "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "withdraw_app_review"},
                 })
                 self.assertIn("允许投递", denied["error"]["message"])
 
@@ -467,6 +469,7 @@ class MCPServerTests(unittest.TestCase):
                 self.assertIn("upload_packages", available)
                 self.assertIn("submit_app_update", available)
                 self.assertIn("delete_draft", available)
+                self.assertIn("withdraw_app_review", available)
                 store.save(UIPreferences())
                 self.assertIn("error", self._request(process, tools_request))
             finally:
@@ -475,10 +478,14 @@ class MCPServerTests(unittest.TestCase):
     def test_store_tools_page_apps_and_load_original_revision_notes(self) -> None:
         client = Mock()
         client.list_apps_paged.return_value = {
-            "total": 4, "rows": [{"id": "draft-a", "app_id": "app-a", "app_name": "测试应用", "status": -99}],
+            "total": 4, "rows": [
+                {"id": "draft-a", "app_id": "app-a", "app_name": "测试应用", "status": -99},
+                {"id": "review-b", "app_id": "app-b", "app_name": "待审核应用", "status": 52},
+            ],
         }
         client.get_app_history.return_value = {"total": 4, "rows": [
-            {"id": "revision-2", "pkg_version": "1.0,1.0"}, {"id": "revision-1", "pkg_version": "1.0"},
+            {"id": "revision-2", "pkg_version": "1.0,1.0", "status": "103"},
+            {"id": "revision-1", "pkg_version": "1.0", "status": 101},
         ]}
         client.get_app_detail.return_value = {"app_lan_infos": [{
             "lan": "zh_CN", "update_desc": "原通用说明", "pkgUptDesc": [
@@ -490,11 +497,16 @@ class MCPServerTests(unittest.TestCase):
             apps = mcp_server._tool_list_my_apps({"keyword": "测试", "page_num": 2})["structuredContent"]
             history = mcp_server._tool_get_app_workflow({"app_id": "app-a", "page_num": 2})["structuredContent"]["history"]
             notes = mcp_server._tool_get_app_history_notes({"detail_id": "revision-1"})["structuredContent"]["notes"]
+            withdrawal = mcp_server._tool_withdraw_app_review({"detail_id": "review-b"})["structuredContent"]
 
         client.list_apps_paged.assert_called_once_with(page_num=2, page_size=20, name_or_app_id="测试")
         client.report_my_apps.assert_not_called()
         self.assertTrue(apps["rows"][0]["is_draft"])
+        self.assertEqual([row["can_withdraw_review"] for row in apps["rows"]], [False, True])
         self.assertEqual([(row["detail_id"], row["pkg_version"]) for row in history["rows"]], [("revision-2", "1.0"), ("revision-1", "1.0")])
+        self.assertEqual([row["can_withdraw_review"] for row in history["rows"]], [True, False])
+        self.assertEqual(withdrawal, {"detail_id": "review-b", "withdrawn": True})
+        client.withdraw_app_review.assert_called_once_with("review-b")
         client.get_app_detail.assert_called_once_with("revision-1")
         self.assertEqual(notes[0]["packages"], ("loongarch64 1.0", "loong64 1.0"))
         self.assertEqual([note["text"] for note in notes], ["原按包说明\n", "原通用说明"])

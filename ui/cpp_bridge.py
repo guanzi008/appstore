@@ -46,7 +46,7 @@ from ui.backend import (
     preference_arch_key,
     store_arch_code,
 )
-from appstore.appstore_client import package_family_from_app_detail, package_format_from_app_detail
+from appstore.appstore_client import can_withdraw_app_review, package_family_from_app_detail, package_format_from_app_detail
 from appstore.capabilities import system_lines_for_arch
 from appstore.platforms import ARCHITECTURES, normalize_package_arch
 from appstore.translation import LANGUAGE_LABELS
@@ -1221,6 +1221,7 @@ def _submission_result_to_json(result: SubmissionResult) -> dict:
 
 def _store_app_row_to_json(row: dict) -> dict:
     detail_id = str(row.get("id", "") or row.get("detail_id", "") or "").strip()
+    status = str(row.get("status", "") or "").strip()
     return {
         "id": detail_id,
         "detail_id": detail_id,
@@ -1229,8 +1230,9 @@ def _store_app_row_to_json(row: dict) -> dict:
         "pkg_name": str(row.get("pkg_name", "") or "").strip(),
         "pkg_version": str(row.get("pkg_version", "") or "").strip(),
         "pkg_mode": str(row.get("pkgMode", "") or row.get("pkg_mode", "") or "").strip(),
-        "status": str(row.get("status", "") or "").strip(),
-        "is_draft": str(row.get("status", "")).strip() == DRAFT_STATUS,
+        "status": status,
+        "is_draft": status == DRAFT_STATUS,
+        "can_withdraw_review": bool(detail_id) and can_withdraw_app_review(status),
         "status_str": str(row.get("statusStr", "") or "").strip(),
         "submit_time": str(row.get("submit_time", "") or "").strip(),
         "website": str(row.get("website", "") or "").strip(),
@@ -2149,6 +2151,19 @@ def command_delete_draft(payload: dict, *, login_context=None) -> dict:
     return {"detail_id": detail_id}
 
 
+def command_withdraw_app_review(payload: dict, *, login_context=None) -> dict:
+    detail_id = str(payload.get("detail_id") or "").strip()
+    if not detail_id:
+        raise ValueError("请选择要撤回审核的版本。")
+    login_context = login_context or try_restore_cached_login(
+        str(payload.get("preferred_account", "")).strip(), allow_fallback=False,
+    )
+    if login_context is None:
+        raise RuntimeError("未找到可用登录态，请先登录。")
+    login_context.client.withdraw_app_review(detail_id)
+    return {"detail_id": detail_id, "withdrawn": True}
+
+
 def command_submit(payload: dict) -> dict:
     preferred_account = str(payload.get("preferred_account", "")).strip()
     logs: list[str] = []
@@ -2231,6 +2246,7 @@ COMMANDS = {
     "capture_screenshots": command_capture_screenshots,
     "fetch_match_defaults": command_fetch_match_defaults,
     "delete_draft": command_delete_draft,
+    "withdraw_app_review": command_withdraw_app_review,
     "submit": command_submit,
 }
 

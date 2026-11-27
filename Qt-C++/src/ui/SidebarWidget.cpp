@@ -415,6 +415,13 @@ void SidebarWidget::renderGroups()
                 });
                 button->addAction(deleteDraft);
             }
+            if (app.value(QStringLiteral("can_withdraw_review")).toBool() && !detailId.isEmpty()) {
+                auto *withdrawReview = new QAction(QStringLiteral("撤回审核"), button);
+                connect(withdrawReview, &QAction::triggered, this, [this, detailId, title]() {
+                    emit reviewWithdrawRequested(detailId, title);
+                });
+                button->addAction(withdrawReview);
+            }
             connect(button, &QPushButton::clicked, this, [this, app, appId]() {
                 m_selectedOnlineAppId = appId;
                 renderGroups();

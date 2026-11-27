@@ -130,6 +130,9 @@ QString commandBusyText(const QString &command)
     if (command == QStringLiteral("delete_draft")) {
         return QStringLiteral("正在删除草稿...");
     }
+    if (command == QStringLiteral("withdraw_app_review")) {
+        return QStringLiteral("正在撤回审核...");
+    }
     if (command == QStringLiteral("login_wechat_qr")) {
         return QStringLiteral("正在打开扫码登录窗口...");
     }
@@ -170,6 +173,9 @@ QString commandLabelText(const QString &command)
     }
     if (command == QStringLiteral("delete_draft")) {
         return QStringLiteral("删除草稿");
+    }
+    if (command == QStringLiteral("withdraw_app_review")) {
+        return QStringLiteral("撤回审核");
     }
     if (command == QStringLiteral("login_wechat_qr")) {
         return QStringLiteral("扫码登录");
@@ -250,6 +256,8 @@ QString sidebarFailureDetail(const QString &command, const QString &message)
 bool shouldShowBlockingFailureDialog(const QString &command)
 {
     return command == QStringLiteral("submit")
+        || command == QStringLiteral("delete_draft")
+        || command == QStringLiteral("withdraw_app_review")
         || command == QStringLiteral("login_wechat_qr")
         || command == QStringLiteral("login_credentials")
         || command == QStringLiteral("logout");
@@ -533,6 +541,7 @@ void MainWindow::buildUi()
             dialog.exec();
         });
     connect(m_sidebar, &SidebarWidget::draftDeleteRequested, this, &MainWindow::deleteDraft);
+    connect(m_sidebar, &SidebarWidget::reviewWithdrawRequested, this, &MainWindow::withdrawAppReview);
     connect(m_sidebar, &SidebarWidget::settingsRequested, this, &MainWindow::openPreferences);
     connect(m_sidebar, &SidebarWidget::mcpSettingsRequested, this, &MainWindow::openMcpPreferences);
     connect(m_sidebar, &SidebarWidget::groupSelected, this, [this](const QString &key) {
@@ -889,6 +898,12 @@ void MainWindow::handleBridgeFinished(const QString &command, const QJsonObject 
         return;
     }
 
+    if (command == QStringLiteral("withdraw_app_review")) {
+        sendMessage(style()->standardIcon(QStyle::SP_DialogApplyButton), QStringLiteral("已撤回审核。"));
+        listMyApps();
+        return;
+    }
+
     if (command == QStringLiteral("submit")) {
         applySessionData(data);
         appendLogs(data.value(QStringLiteral("logs")).toArray());
@@ -961,7 +976,7 @@ void MainWindow::handleBridgeFailed(const QString &command, const QString &messa
         m_recentLogs.append(traceback);
     }
 
-    if (shouldShowBlockingFailureDialog(command) || command == QStringLiteral("delete_draft")) {
+    if (shouldShowBlockingFailureDialog(command)) {
         QMessageBox::warning(this, QStringLiteral("后端任务失败"), friendlyMessage);
     } else {
         sendMessage(style()->standardIcon(QStyle::SP_MessageBoxWarning), friendlyMessage);
@@ -1671,7 +1686,7 @@ void MainWindow::openMcpPreferences()
     enabled->setChecked(m_preferences.value(QStringLiteral("mcp_enabled")).toBool());
     layout->addWidget(enabled);
 
-    auto *allowActions = new QCheckBox(QStringLiteral("允许投递、草稿操作和安装截图"), &dialog);
+    auto *allowActions = new QCheckBox(QStringLiteral("允许投递、撤回审核、草稿操作和安装截图"), &dialog);
     allowActions->setChecked(m_preferences.value(QStringLiteral("mcp_allow_actions")).toBool());
     allowActions->setEnabled(enabled->isChecked());
     connect(enabled, &QCheckBox::toggled, allowActions, &QCheckBox::setEnabled);
@@ -2071,6 +2086,22 @@ void MainWindow::deleteDraft(const QString &detailId, const QString &appName)
     payload.insert(QStringLiteral("preferred_account"), m_preferredAccount);
     payload.insert(QStringLiteral("detail_id"), detailId);
     runBridgeCommand(QStringLiteral("delete_draft"), payload, 300000);
+}
+
+void MainWindow::withdrawAppReview(const QString &detailId, const QString &appName)
+{
+    if (detailId.isEmpty() || m_preferredAccount.isEmpty() || m_bridge->isBusy()) {
+        return;
+    }
+    if (QMessageBox::question(this, QStringLiteral("撤回审核"),
+            QStringLiteral("确定撤回「%1」当前版本的审核？").arg(appName),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+        return;
+    }
+    runBridgeCommand(QStringLiteral("withdraw_app_review"), {
+        {QStringLiteral("preferred_account"), m_preferredAccount},
+        {QStringLiteral("detail_id"), detailId},
+    }, 300000);
 }
 
 void MainWindow::submitCurrentGroup(bool saveDraft)
