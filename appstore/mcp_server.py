@@ -1534,7 +1534,7 @@ _ASSET_FIELDS = {
 _UPDATE_FIELDS = {
     "account": _ACCOUNT_FIELD,
     "detail_id": {"type": "string", "description": "list_my_apps 或 get_app_workflow 返回的目标版本记录 ID。"},
-    "packages": {**_STRING_ARRAY, "description": "可选的本地安装包绝对路径。按桌面规则替换对应架构，loongarch64 和 loong64 分别匹配。"},
+    "packages": {**_STRING_ARRAY, "description": "同包名同类型的本地包绝对路径。可同时传入不同架构和版本，按逐包系统线决定新增或更新范围。"},
     "remove_package_ids": {**_STRING_ARRAY, "description": "草稿中要移除的包记录 ID，取自预览的 origin_id。"},
     "metadata": {
         "type": "object",
@@ -1712,7 +1712,7 @@ TOOLS: dict[str, MCPTool] = {
     ),
     "prepare_app_update": MCPTool(
         name="prepare_app_update",
-        description="按 detail_id 预览版本资料、换包、草稿移包、素材替换和逐包适配范围。确认后用 submit_app_update 提交或保存。",
+        description="按 detail_id 预览本地待上传包、线上包和逐包适配范围。选中线上同架构的系统线时，新包会接管该范围。用 submit_app_update 提交或保存。",
         input_schema={"type": "object", "properties": _UPDATE_FIELDS, "required": ["detail_id"], "additionalProperties": False},
         handler=_tool_prepare_app_update,
         annotations={"destructiveHint": False},
@@ -1793,7 +1793,7 @@ TOOLS: dict[str, MCPTool] = {
                 "region": {"type": "string", "description": "区域。默认 1。"},
                 "note": {"type": "string", "description": "更新说明。"},
                 "pkg_channel": {"type": "string", "description": "包通道。默认 stable。"},
-                "system_line_codes": {"type": "array", "items": {"type": "string"}, "description": "要启用的系统线 code 列表。缺省时不会自动勾选，避免错误声明兼容性。"},
+                "system_line_codes": {"type": "array", "items": {"type": "string"}, "description": "为只有一个包的架构预填系统线。相同架构有多个包时，在表里逐包选择。"},
             },
             "required": ["packages"],
         },

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from appstore.models import UploadedFileRef
-from appstore.platforms import ARCHITECTURES, normalize_package_arch
+from appstore.platforms import ARCHITECTURES, normalize_package_arch, system_line_scope
 from appstore.translation import LANGUAGE_LABELS
 
 
@@ -27,6 +27,8 @@ _PRESERVED_ORIGIN_PKG_KEYS = (
     "appId",
     "app_info_id",
     "appInfoId",
+    "sums",
+    "upload_time",
 )
 
 
@@ -461,31 +463,12 @@ def normalize_origin_pkg(origin_pkg: dict) -> dict:
     return normalized
 
 
-def _origin_pkg_identity(origin_pkg: dict) -> tuple[str, str, str, str]:
-    normalized = normalize_origin_pkg(origin_pkg)
-    return (
-        _text(normalized.get("pkg_name")),
-        _text(normalized.get("pkg_arch")),
-        _text(normalized.get("pkg_version")),
-        _text(normalized.get("pkgType")),
-    )
-
-
 def _origin_pkg_package_identity(origin_pkg: dict) -> tuple[str, str, str]:
-    normalized = normalize_origin_pkg(origin_pkg)
     return (
-        _text(normalized.get("pkg_name")),
-        _text(normalized.get("pkg_arch")),
-        _text(normalized.get("pkgType")),
+        _text(origin_pkg.get("pkg_name")),
+        _text(origin_pkg.get("pkg_arch")),
+        _text(origin_pkg.get("pkgType")),
     )
-
-
-def _origin_pkg_persistent_identity(origin_pkg: dict) -> tuple[str, str]:
-    for key in _ORIGIN_PKG_ROW_ID_KEYS:
-        value = _text(origin_pkg.get(key))
-        if value:
-            return key, value
-    return "", ""
 
 
 def _entry_system_code(entry: Any) -> str:
@@ -494,70 +477,77 @@ def _entry_system_code(entry: Any) -> str:
     return ""
 
 
-def _remove_origin_pkg_systems(origin_pkg: dict, system_codes: set[str]) -> dict:
-    normalized = normalize_origin_pkg(origin_pkg)
+def _remove_origin_pkg_systems(origin_pkg: dict, system_codes: set[str], system_line_labels: dict[str, str]) -> dict:
     remaining_codes = [
         code
-        for code in (normalized.get("system_platform") or [])
-        if _text(code) not in system_codes
+        for code in origin_pkg["system_platform"]
+        if code not in system_codes
     ]
-    if len(remaining_codes) == len(normalized.get("system_platform") or []):
-        return normalized
-
     baseline_entries = [
         entry
-        for entry in (normalized.get("baseline") or [])
+        for entry in origin_pkg["baseline"]
         if _entry_system_code(entry) not in system_codes
     ]
     unsupported_entries = [
         entry
-        for entry in (normalized.get("unsupportBaseline") or [])
+        for entry in origin_pkg["unsupportBaseline"]
         if _entry_system_code(entry) not in system_codes
     ]
-    normalized["system_platform"] = remaining_codes
-    normalized["supSys"] = ",".join(remaining_codes)
-    normalized["baseline"] = baseline_entries
-    normalized["supBlineVer"] = ",".join(_id_items(baseline_entries))
-    normalized["unsupportBaseline"] = unsupported_entries
-    normalized["unsupportBlineVers"] = ",".join(_id_items(unsupported_entries))
-    return normalized
+    return {
+        **origin_pkg,
+        "system_platform": remaining_codes,
+        "supSys": ",".join(remaining_codes),
+        "baseline": baseline_entries,
+        "supBlineVer": ",".join(_id_items(baseline_entries)),
+        "unsupportBaseline": unsupported_entries,
+        "unsupportBlineVers": ",".join(_id_items(unsupported_entries)),
+        "systemStr": " ".join(system_line_labels[code] for code in remaining_codes if code in system_line_labels),
+    }
 
 
-def merge_origin_pkgs(existing_app_detail: dict | None, new_origin_pkgs: list[dict]) -> list[dict]:
+def merge_origin_pkgs(
+    existing_app_detail: dict | None,
+    new_origin_pkgs: list[dict],
+    *,
+    system_line_labels: dict[str, str] | None = None,
+) -> list[dict]:
     detail_data = extract_detail_data(existing_app_detail)
+    labels = system_line_labels or {}
     merged = [
         normalize_origin_pkg(origin_pkg)
         for origin_pkg in (detail_data.get("app_origin_pkgs") or ())
+        if isinstance(origin_pkg, dict)
     ]
     for origin_pkg in new_origin_pkgs:
         normalized = normalize_origin_pkg(origin_pkg)
-        identity = _origin_pkg_identity(normalized)
-        package_identity = _origin_pkg_package_identity(normalized)
-        persistent_identity = _origin_pkg_persistent_identity(normalized)
-        replacement_codes = {_text(code) for code in (normalized.get("system_platform") or []) if _text(code)}
+        name, arch, pkg_type = _origin_pkg_package_identity(normalized)
+        family = "deb" if pkg_type == "11" else "linglong"
+        replacement_scopes = {system_line_scope(family, code) for code in normalized["system_platform"]}
         next_merged: list[dict] = []
-        for index, existing in enumerate(merged):
-            if (
-                persistent_identity[0]
-                and _origin_pkg_persistent_identity(existing) == persistent_identity
-                and existing["pkg_arch"] == normalized["pkg_arch"]
-                and _text(existing["pkgType"]) == _text(normalized["pkgType"])
-            ):
-                next_merged.append(normalized)
-                next_merged.extend(merged[index + 1 :])
-                break
-            if _origin_pkg_identity(existing) == identity:
-                next_merged.append(normalized)
-                next_merged.extend(merged[index + 1 :])
-                break
-            if replacement_codes and _origin_pkg_package_identity(existing) == package_identity:
-                trimmed = _remove_origin_pkg_systems(existing, replacement_codes)
-                if trimmed.get("system_platform"):
-                    next_merged.append(trimmed)
+        replacement_index = None
+        for existing in merged:
+            old_name, old_arch, old_type = _origin_pkg_package_identity(existing)
+            if old_type != pkg_type or old_name not in ("", name):
+                next_merged.append(existing)
                 continue
-            next_merged.append(existing)
-        else:
-            next_merged.append(normalized)
+            overlapping_codes = {
+                code for code in existing["system_platform"] if system_line_scope(family, code) in replacement_scopes
+            }
+            if not overlapping_codes or (old_arch != arch and "0" not in (old_arch, arch)):
+                next_merged.append(existing)
+                continue
+            if old_arch != arch:
+                raise ValueError("同一系统线的全架构包与架构专用包冲突，请调整适配范围。")
+            trimmed = _remove_origin_pkg_systems(existing, overlapping_codes, labels)
+            if trimmed["system_platform"]:
+                next_merged.append(trimmed)
+            elif replacement_index is None:
+                replacement_index = len(next_merged)
+                for key in _PRESERVED_ORIGIN_PKG_KEYS:
+                    if key in existing:
+                        normalized.setdefault(key, existing[key])
+                normalized["pkgChannel"] = normalized["pkgChannel"] or existing["pkgChannel"]
+        next_merged.insert(len(next_merged) if replacement_index is None else replacement_index, normalized)
         merged = next_merged
 
     for index, origin_pkg in enumerate(merged):

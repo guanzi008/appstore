@@ -401,20 +401,24 @@ void apply(QWidget *root)
         QDialog QPushButton:hover {
             background: %23;
         }
-        QFrame#Card QPushButton[class="PackageRow"] {
-            background: %21;
+        QTableWidget#PackageTable {
+            background: %19;
+            alternate-background-color: %21;
             color: %13;
             border: 1px solid %15;
             border-radius: 8px;
-            padding: 5px 8px;
-            text-align: left;
-            font-size: 11px;
-            font-weight: 760;
+            selection-background-color: %17;
+            selection-color: %13;
+            font-size: 12px;
         }
-        QFrame#Card QPushButton[class="PackageRow"]:checked {
-            background: %17;
-            color: %13;
-            border: 1px solid %18;
+        QTableWidget#PackageTable QHeaderView::section {
+            background: %21;
+            color: %20;
+            border: 0;
+            border-bottom: 1px solid %15;
+            padding: 4px 6px;
+            font-size: 12px;
+            font-weight: 800;
         }
         QLabel#ScreenshotPreview {
             background: %24;

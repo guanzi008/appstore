@@ -39,6 +39,7 @@ class PackageMetadata:
     short_description: str
     full_description: str
     homepage: str
+    origin_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -62,8 +63,12 @@ class PackageGroup:
         return self.packages[0].pkg_version
 
     @property
+    def pkg_versions(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(package.pkg_version for package in self.packages))
+
+    @property
     def pkg_arches(self) -> tuple[str, ...]:
-        return tuple(package.pkg_arch for package in self.packages)
+        return tuple(dict.fromkeys(package.pkg_arch for package in self.packages))
 
     @property
     def display_name(self) -> str:
@@ -157,18 +162,11 @@ def filter_compatible_package_paths(
 
 
 def _validate_package_metadata_group(packages: list[PackageMetadata]) -> None:
-    first = packages[0]
     pkg_name_groups = _group_packages_by(packages, lambda package: package.pkg_name)
     if len(pkg_name_groups) > 1:
         raise ValueError(
             "mixed package names are not supported in one submission: "
             f"{_format_group_summary(pkg_name_groups)}"
-        )
-    pkg_version_groups = _group_packages_by(packages, lambda package: package.pkg_version)
-    if len(pkg_version_groups) > 1:
-        raise ValueError(
-            "mixed package versions are not supported in one submission: "
-            f"{_format_group_summary(pkg_version_groups)}"
         )
     family_groups = _group_packages_by(packages, lambda package: package.package_family)
     if len(family_groups) > 1:
@@ -176,13 +174,6 @@ def _validate_package_metadata_group(packages: list[PackageMetadata]) -> None:
             "mixed package families are not supported in one submission: "
             f"{_format_group_summary(family_groups)}"
         )
-    for package in packages[1:]:
-        if package.pkg_name != first.pkg_name:
-            raise AssertionError("unreachable pkg_name mismatch after grouped validation")
-        if package.pkg_version != first.pkg_version:
-            raise AssertionError("unreachable pkg_version mismatch after grouped validation")
-        if package.package_family != first.package_family:
-            raise AssertionError("unreachable package_family mismatch after grouped validation")
 
 
 def _group_packages_by(
@@ -196,14 +187,12 @@ def _group_packages_by(
     return grouped
 
 
-def _group_packages(packages: list[PackageMetadata]) -> dict[tuple[str, str, str, str], list[PackageMetadata]]:
-    grouped: dict[tuple[str, str, str, str], list[PackageMetadata]] = {}
+def _group_packages(packages: list[PackageMetadata]) -> dict[tuple[str, str], list[PackageMetadata]]:
+    grouped: dict[tuple[str, str], list[PackageMetadata]] = {}
     for package in packages:
         key = (
             package.pkg_name.strip(),
-            package.pkg_version.strip(),
             package.package_family.strip(),
-            package.package_format.strip(),
         )
         grouped.setdefault(key, []).append(package)
     return grouped

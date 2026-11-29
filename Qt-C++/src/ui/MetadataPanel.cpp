@@ -7,17 +7,20 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGridLayout>
+#include <QHash>
+#include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QLayoutItem>
 #include <QMenu>
 #include <QAction>
 #include <QPoint>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QTextEdit>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -29,6 +32,7 @@ constexpr int kLabelColumnWidth = 66;
 constexpr int kCategoryColumnWidth = 132;
 constexpr int kLanguageDescriptionHeight = 50;
 constexpr int kLanguageNoteHeight = 34;
+constexpr int kPackageRowHeight = 29;
 
 void configureLineEdit(QLineEdit *edit)
 {
@@ -54,43 +58,6 @@ void configureRegionCheck(QCheckBox *checkBox)
 {
     checkBox->setMinimumHeight(kControlHeight);
     checkBox->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-}
-
-QString packageTitle(const QJsonObject &package)
-{
-    const QString fileName = package.value(QStringLiteral("file_name")).toString().trimmed();
-    const QString pkgName = package.value(QStringLiteral("pkg_name")).toString().trimmed();
-    const QString version = package.value(QStringLiteral("version")).toString().trimmed();
-    const QString arch = package.value(QStringLiteral("arch")).toString().trimmed();
-    const QString family = package.value(QStringLiteral("family")).toString().trimmed();
-    const QString status = package.value(QStringLiteral("status_text")).toString().trimmed();
-    const QString size = package.value(QStringLiteral("size_text")).toString().trimmed();
-    const QString systemText = package.value(QStringLiteral("system_text")).toString().trimmed();
-
-    const QString title = pkgName.isEmpty() ? fileName : pkgName;
-    if (title.isEmpty()) {
-        return QStringLiteral("未命名包");
-    }
-    QStringList parts;
-    if (!version.isEmpty()) {
-        parts.append(version);
-    }
-    if (!arch.isEmpty()) {
-        parts.append(arch);
-    }
-    if (!family.isEmpty()) {
-        parts.append(family);
-    }
-    if (!status.isEmpty()) {
-        parts.append(status);
-    }
-    if (!size.isEmpty()) {
-        parts.append(size);
-    }
-    if (!systemText.isEmpty()) {
-        parts.append(systemText);
-    }
-    return parts.isEmpty() ? title : QStringLiteral("%1  ·  %2").arg(title, parts.join(QStringLiteral(" / ")));
 }
 
 QJsonObject packageForPath(const QJsonObject &group, const QString &packagePath)
@@ -182,19 +149,59 @@ void MetadataPanel::buildUi()
     packageHeader->addWidget(m_systemLineButton);
     layout->addLayout(packageHeader);
 
-    m_packageScroll = new QScrollArea(this);
-    m_packageScroll->setObjectName(QStringLiteral("FlatScroll"));
-    m_packageScroll->setWidgetResizable(true);
-    m_packageScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_packageScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    m_packageScroll->setMinimumHeight(34);
-    m_packageScroll->setMaximumHeight(38);
-    auto *packageHost = new QWidget(m_packageScroll);
-    m_packageLayout = new QVBoxLayout(packageHost);
-    m_packageLayout->setContentsMargins(0, 0, 4, 0);
-    m_packageLayout->setSpacing(4);
-    m_packageScroll->setWidget(packageHost);
-    layout->addWidget(m_packageScroll);
+    m_packageTable = new QTableWidget(0, 5, this);
+    m_packageTable->setObjectName(QStringLiteral("PackageTable"));
+    m_packageTable->setAccessibleName(QStringLiteral("安装包列表"));
+    m_packageTable->setHorizontalHeaderLabels({
+        QStringLiteral("安装包"), QStringLiteral("版本"), QStringLiteral("架构"),
+        QStringLiteral("来源"), QStringLiteral("已选系统线"),
+    });
+    m_packageTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_packageTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_packageTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_packageTable->setAlternatingRowColors(true);
+    m_packageTable->setShowGrid(false);
+    m_packageTable->setWordWrap(false);
+    m_packageTable->setTextElideMode(Qt::ElideMiddle);
+    m_packageTable->verticalHeader()->hide();
+    m_packageTable->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    m_packageTable->verticalHeader()->setDefaultSectionSize(kPackageRowHeight);
+    auto *packageHeaderView = m_packageTable->horizontalHeader();
+    packageHeaderView->setSectionResizeMode(0, QHeaderView::Stretch);
+    packageHeaderView->resizeSection(1, 112);
+    packageHeaderView->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    packageHeaderView->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    packageHeaderView->setSectionResizeMode(4, QHeaderView::Stretch);
+    connect(m_packageTable, &QTableWidget::currentCellChanged, this, [this](int row) {
+        const QTableWidgetItem *item = m_packageTable->item(row, 0);
+        const QString path = item ? item->data(Qt::UserRole).toString() : QString();
+        if (!path.isEmpty() && path != m_selectedPackagePath) {
+            m_selectedPackagePath = path;
+            emit packageSelected(path);
+        }
+    });
+    m_packageTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_packageTable, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        const QTableWidgetItem *item = m_packageTable->item(m_packageTable->rowAt(pos.y()), 0);
+        const QString path = item ? item->data(Qt::UserRole).toString() : QString();
+        if (path.isEmpty()) {
+            return;
+        }
+        const QJsonObject package = packageForPath(m_group, path);
+        const bool canRemove = !m_group.value(QStringLiteral("draft_detail_id")).toString().isEmpty()
+            && !package.value(QStringLiteral("origin_id")).toString().isEmpty();
+        QMenu menu(m_packageTable);
+        QAction *editTargets = menu.addAction(QStringLiteral("调整适配范围"));
+        QAction *remove = canRemove ? menu.addAction(QStringLiteral("移出草稿")) : nullptr;
+        const QAction *selected = menu.exec(m_packageTable->viewport()->mapToGlobal(pos));
+        if (remove != nullptr && selected == remove) {
+            emit draftPackageRemoveRequested(path);
+        } else if (selected == editTargets) {
+            emit packageSelected(path);
+            emit packageTargetEditRequested(path);
+        }
+    });
+    layout->addWidget(m_packageTable);
 
     auto *divider = new QFrame(this);
     divider->setFrameShape(QFrame::HLine);
@@ -403,7 +410,14 @@ void MetadataPanel::setSelectedPackagePath(const QString &packagePath)
         m_group.insert(QStringLiteral("selected_package_path"), m_selectedPackagePath);
     }
     updateSummary();
-    renderPackages();
+    const QSignalBlocker blocker(m_packageTable);
+    for (int row = 0; row < m_packageTable->rowCount(); ++row) {
+        const QTableWidgetItem *item = m_packageTable->item(row, 0);
+        if (item && item->data(Qt::UserRole).toString() == m_selectedPackagePath) {
+            m_packageTable->setCurrentCell(row, 0);
+            break;
+        }
+    }
 }
 
 QJsonObject MetadataPanel::groupFromUi(const QJsonObject &baseGroup) const
@@ -442,84 +456,48 @@ QJsonObject MetadataPanel::groupFromUi(const QJsonObject &baseGroup) const
 
 void MetadataPanel::renderPackages()
 {
-    if (m_packageLayout == nullptr) {
-        return;
-    }
-    while (QLayoutItem *item = m_packageLayout->takeAt(0)) {
-        if (QWidget *widget = item->widget()) {
-            widget->deleteLater();
-        }
-        delete item;
-    }
-
     const QJsonArray packages = m_group.value(QStringLiteral("packages")).toArray();
-    if (packages.isEmpty()) {
-        if (m_packageScroll != nullptr) {
-            m_packageScroll->setMinimumHeight(32);
-            m_packageScroll->setMaximumHeight(36);
+    const QSignalBlocker blocker(m_packageTable);
+    m_packageTable->clearContents();
+    m_packageTable->setRowCount(packages.size());
+    m_packageTable->setVisible(!packages.isEmpty());
+    m_packageTable->setFixedHeight(m_packageTable->horizontalHeader()->sizeHint().height()
+                                  + kPackageRowHeight * qBound(1, int(packages.size()), 4) + 4);
+    QHash<QString, QStringList> systemLines;
+    for (const QJsonValue &value : m_group.value(QStringLiteral("targets")).toArray()) {
+        const QJsonObject target = value.toObject();
+        if (target.value(QStringLiteral("selected")).toBool()) {
+            systemLines[target.value(QStringLiteral("package_path")).toString()].append(
+                TargetMatrixPanel::systemLineLabel(target));
         }
-        auto *label = new QLabel(m_group.value(QStringLiteral("online_only")).toBool(false)
-                                     ? QStringLiteral("已选择我的应用，拖入新包后生成包列表。")
-                                     : QStringLiteral("拖入包后显示包列表。"),
-                                 this);
-        label->setObjectName(QStringLiteral("MutedText"));
-        label->setWordWrap(true);
-        label->setMinimumHeight(28);
-        m_packageLayout->addWidget(label);
-        return;
     }
-
-    if (m_packageScroll != nullptr) {
-        const int visibleRows = packages.size() < 3 ? packages.size() : 3;
-        const int height = 30 * visibleRows + 4 * (visibleRows - 1) + 2;
-        m_packageScroll->setMinimumHeight(height);
-        m_packageScroll->setMaximumHeight(packages.size() > 3 ? 102 : height);
-    }
-    QString selectedPath = effectivePackagePath(m_group, m_selectedPackagePath);
-    m_selectedPackagePath = selectedPath;
-    const bool draft = !m_group.value(QStringLiteral("draft_detail_id")).toString().isEmpty();
-    for (const QJsonValue &value : packages) {
-        const QJsonObject package = value.toObject();
+    m_selectedPackagePath = effectivePackagePath(m_group, m_selectedPackagePath);
+    for (int row = 0; row < packages.size(); ++row) {
+        const QJsonObject package = packages.at(row).toObject();
         const QString path = package.value(QStringLiteral("path")).toString().trimmed();
-        const bool canRemove = draft && !package.value(QStringLiteral("origin_id")).toString().isEmpty();
-        auto *button = new QPushButton(packageTitle(package), this);
-        button->setProperty("class", QStringLiteral("PackageRow"));
-        button->setCheckable(true);
-        button->setChecked(!path.isEmpty() && path == selectedPath);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setMinimumHeight(30);
-        button->setToolTip(path);
-        button->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(button, &QPushButton::clicked, this, [this, path]() {
-            if (path.isEmpty()) {
-                return;
+        const bool online = package.value(QStringLiteral("online")).toBool() || path.startsWith(QStringLiteral("online://"));
+        const QStringList lines = systemLines.value(path);
+        const QString packageName = package.value(QStringLiteral("pkg_name")).toString();
+        const QString fileName = AppJson::stringValue(package, QStringLiteral("file_name"), packageName);
+        const QStringList columns{
+            online && !packageName.isEmpty() ? packageName : fileName,
+            AppJson::stringValue(package, QStringLiteral("version"), m_group.value(QStringLiteral("pkg_version")).toString()),
+            package.value(QStringLiteral("arch")).toString(),
+            online ? QStringLiteral("线上") : QStringLiteral("待上传"),
+            lines.isEmpty() ? QStringLiteral("待选系统线") : lines.join(QStringLiteral("、")),
+        };
+        for (int column = 0; column < columns.size(); ++column) {
+            auto *item = new QTableWidgetItem(columns.at(column));
+            item->setToolTip(column == 0 && !online ? path : columns.at(column));
+            if (column == 0) {
+                item->setData(Qt::UserRole, path);
             }
-            m_selectedPackagePath = path;
-            renderPackages();
-            emit packageSelected(path);
-        });
-        connect(button, &QPushButton::customContextMenuRequested, this, [this, button, path, canRemove](const QPoint &pos) {
-            if (path.isEmpty()) {
-                return;
-            }
-            QMenu menu(button);
-            QAction *editTargets = menu.addAction(QStringLiteral("调整适配范围"));
-            QAction *remove = canRemove ? menu.addAction(QStringLiteral("移出草稿")) : nullptr;
-            const QAction *selectedAction = menu.exec(button->mapToGlobal(pos));
-            if (remove != nullptr && selectedAction == remove) {
-                emit draftPackageRemoveRequested(path);
-                return;
-            }
-            if (selectedAction != editTargets) {
-                return;
-            }
-            m_selectedPackagePath = path;
-            emit packageSelected(path);
-            emit packageTargetEditRequested(path);
-        });
-        m_packageLayout->addWidget(button);
+            m_packageTable->setItem(row, column, item);
+        }
+        if (path == m_selectedPackagePath) {
+            m_packageTable->setCurrentCell(row, 0);
+        }
     }
-    m_packageLayout->addStretch(1);
 }
 
 void MetadataPanel::updateSummary()

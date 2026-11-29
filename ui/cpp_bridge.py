@@ -4,6 +4,7 @@ import json
 import re
 import sys
 import traceback
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -48,7 +49,7 @@ from ui.backend import (
 )
 from appstore.appstore_client import can_withdraw_app_review, package_family_from_app_detail, package_format_from_app_detail
 from appstore.capabilities import system_lines_for_arch
-from appstore.platforms import ARCHITECTURES, normalize_package_arch
+from appstore.platforms import ARCHITECTURES, normalize_package_arch, system_line_scope
 from appstore.translation import LANGUAGE_LABELS
 from appstore.update_payload import DRAFT_STATUS, draft_detail_id, extract_detail_data, origin_pkg_arch
 from ui.package_meta import PackageGroup, PackageMetadata, analyze_package_group, extract_archive_icon, extract_deb_icon
@@ -158,8 +159,9 @@ def _target_to_json(option) -> dict:
     return {
         "package_path": option.package_path,
         "package_label": option.package_label,
-        "package_arch": option.package_arch,
+        "package_arch": normalize_package_arch(option.package_arch),
         "code": option.code,
+        "scope": system_line_scope(option.package_family, option.code),
         "label": option.label,
         "package_family": option.package_family,
         "selected": option.selected,
@@ -553,6 +555,7 @@ def _online_packages_from_detail(
             {
                 "path": _online_package_key(match, item, index, arch_label),
                 "origin_id": _origin_pkg_value(item, "id"),
+                "sha256": _origin_pkg_value(item, "sha256"),
                 "online": True,
                 "file_name": file_name,
                 "pkg_name": pkg_name,
@@ -605,6 +608,7 @@ def _target_rows_for_selection(
                 "package_label": package_label,
                 "package_arch": normalize_package_arch(arch_code or arch_label),
                 "code": code,
+                "scope": system_line_scope(package_family, code),
                 "label": system_line.label if system_line is not None else f"系统线 {code}",
                 "package_family": package_family,
                 "selected": selected,
@@ -797,7 +801,7 @@ def _remap_target_to_package(target: dict, package: dict) -> dict:
     remapped = dict(target)
     remapped["package_path"] = str(package.get("path", "")).strip()
     remapped["package_label"] = str(package.get("file_name") or package.get("pkg_name") or target.get("package_label") or "").strip()
-    remapped["package_arch"] = str(package.get("arch") or target.get("package_arch") or "").strip()
+    remapped["package_arch"] = _normalized_arch_key(package.get("arch_code") or package.get("arch"))
     return remapped
 
 
@@ -813,20 +817,12 @@ def _dedupe_target_rows(targets: list[dict]) -> list[dict]:
     return list(result.values())
 
 
-def _packages_with_online_remainder(base_group: dict, online_group: dict) -> list[dict]:
+def _packages_with_online(base_group: dict, online_group: dict) -> list[dict]:
     packages = _local_packages_with_online_icon(base_group, online_group)
-    local_arch_keys = {
-        _normalized_arch_key(package.get("arch"))
-        for package in packages
-        if _normalized_arch_key(package.get("arch"))
-    }
+    paths = {package.get("path") for package in packages}
     for online_package in online_group.get("packages", []) or []:
-        if not isinstance(online_package, dict):
-            continue
-        online_arch_key = _normalized_arch_key(online_package.get("arch_code") or online_package.get("arch"))
-        if online_arch_key and online_arch_key in local_arch_keys:
-            continue
-        packages.append(dict(online_package))
+        if isinstance(online_package, dict) and online_package.get("path") not in paths:
+            packages.append(dict(online_package))
     return packages
 
 
@@ -836,36 +832,40 @@ def _targets_for_auto_matched_packages(base_group: dict, online_group: dict, pac
     if not packages or not online_targets:
         return base_targets
 
+    local_arch_counts = Counter(_normalized_arch_key(package.get("arch")) for package in packages if not _is_online_package(package))
+    local_by_path: dict[str, list[dict]] = {}
+    online_by_path: dict[str, list[dict]] = {}
+    selected_by_arch: dict[str, list[dict]] = {}
+    for target in base_targets:
+        local_by_path.setdefault(target["package_path"], []).append(target)
+    for target in online_targets:
+        online_by_path.setdefault(target["package_path"], []).append(target)
+        if target.get("selected"):
+            selected_by_arch.setdefault(_normalized_arch_key(target.get("package_arch")), []).append(target)
+
     remapped_targets: list[dict] = []
-    local_paths = {
-        str(package.get("path", "")).strip()
-        for package in base_group.get("packages", [])
-        if isinstance(package, dict)
-    }
     for package in packages:
         package_path = str(package.get("path", "")).strip()
-        if not package_path:
+        if _is_online_package(package):
+            remapped_targets.extend(online_by_path.get(package_path, ()))
             continue
-        fallback = [target for target in base_targets if str(target.get("package_path", "")).strip() == package_path]
-        if package_path in local_paths:
-            package_arch_key = _normalized_arch_key(package.get("arch"))
-            available_codes = {target.get("code") for target in fallback}
-            matched_targets = [
-                target
-                for target in online_targets
-                if package_arch_key and _normalized_arch_key(target.get("package_arch")) == package_arch_key
-                and (not available_codes or target.get("code") in available_codes)
-            ]
-        else:
-            matched_targets = [
-                target
-                for target in online_targets
-                if str(target.get("package_path", "")).strip() == package_path
-            ]
-        if matched_targets:
-            remapped_targets.extend(_remap_target_to_package(target, package) for target in matched_targets)
-        else:
+        fallback = local_by_path.get(package_path, ())
+        arch = _normalized_arch_key(package.get("arch"))
+        available_codes = {target["code"] for target in fallback}
+        compatible = [target for target in selected_by_arch.get(arch, ()) if target["code"] in available_codes]
+        candidate_paths = {target["package_path"] for target in compatible}
+        if not candidate_paths:
             remapped_targets.extend(fallback)
+            continue
+        inherited = (
+            {target["code"]: _remap_target_to_package(target, package) for target in compatible}
+            if local_arch_counts[arch] == 1 and len(candidate_paths) == 1 else {}
+        )
+        remapped_targets.extend(
+            inherited.get(target["code"], {**target, "selected": False, "baseline_id": "",
+                                          "selected_baseline_ids": [], "unsupported_baseline_ids": []})
+            for target in fallback
+        )
 
     if not remapped_targets:
         return base_targets
@@ -896,7 +896,7 @@ def _append_imported_packages(group: dict, previous: dict) -> dict:
         "targets": [row for row in previous_targets if row.get("package_path") in online_paths],
         "icon_path": previous.get("icon_path") if previous.get("auto_matched_online_app") or online_packages else "",
     }
-    packages = _packages_with_online_remainder(group, online_group)
+    packages = _packages_with_online(group, online_group)
     targets = _targets_for_auto_matched_packages(group, online_group, packages)
     retained_paths: set[str] = set()
     for package in packages:
@@ -1015,7 +1015,7 @@ def _merge_auto_matched_online_group(base_group: dict, online_group: dict) -> di
     online_icon_path = str(online_group.get("icon_path", "") or "").strip()
     if online_icon_path:
         merged["icon_path"] = online_icon_path
-    packages = _packages_with_online_remainder(base_group, online_group)
+    packages = _packages_with_online(base_group, online_group)
     if packages:
         merged["packages"] = packages
         merged["pkg_arches"] = _dedupe_json_strings([package.get("arch") for package in packages])
@@ -1139,16 +1139,9 @@ def _group_to_json(
     motherboard_codes = _selected_codes_from_options(motherboard_options)
 
     group = {
-        "key": "|".join(
-            (
-                package_group.pkg_name,
-                package_group.pkg_version,
-                package_group.package_family,
-                package_group.package_format,
-            )
-        ),
+        "key": "|".join((package_group.pkg_name, package_group.package_family)),
         "pkg_name": package_group.pkg_name,
-        "pkg_version": package_group.pkg_version,
+        "pkg_version": ", ".join(package_group.pkg_versions),
         "package_family": package_group.package_family,
         "package_format": package_group.package_format,
         "pkg_arches": list(package_group.pkg_arches),
@@ -1160,7 +1153,10 @@ def _group_to_json(
             {
                 "path": str(package.path),
                 "file_name": package.path.name,
+                "pkg_name": package.pkg_name,
+                "version": package.pkg_version,
                 "arch": package.pkg_arch,
+                "arch_code": store_arch_code(package.pkg_arch),
                 "family": package.package_family,
                 "format": package.package_format,
                 "icon_path": str(package_icon_paths.get(str(package.path), icon_path or "")),
@@ -1415,6 +1411,7 @@ def _online_package_group_from_payload(group_payload: dict) -> PackageGroup | No
                 short_description=short_description,
                 full_description=full_description,
                 homepage=homepage,
+                origin_id=str(package_payload.get("origin_id") or "").strip(),
             )
         )
     if not packages:
@@ -1429,17 +1426,7 @@ def _group_payload_to_package_group(group_payload: dict):
         online_group = _online_package_group_from_payload(group_payload)
         if online_group is None:
             return local_group
-        local_arch_keys = {
-            _normalized_arch_key(package.pkg_arch)
-            for package in local_group.packages
-            if _normalized_arch_key(package.pkg_arch)
-        }
-        online_remainder = tuple(
-            package
-            for package in online_group.packages
-            if _normalized_arch_key(package.pkg_arch) not in local_arch_keys
-        )
-        return PackageGroup(packages=local_group.packages + online_remainder)
+        return PackageGroup(packages=local_group.packages + online_group.packages)
     online_group = _online_package_group_from_payload(group_payload)
     if online_group is not None:
         return online_group
@@ -1636,10 +1623,11 @@ def _extract_initial_icon(package_group) -> Path | None:
 def _extract_package_icon(package_group, package) -> Path | None:
     output_dir = DEFAULT_OUTPUT_ROOT / "cpp" / "assets" / _safe_group_key(
         package_group.pkg_name,
-        package_group.pkg_version,
+        package.pkg_version,
         package_group.package_family,
-        package_group.package_format,
+        package.package_format,
         package.path.stem,
+        package.sha256[:12],
     ) / "detected" / "extracted"
     if package.package_family == "deb":
         return extract_deb_icon(

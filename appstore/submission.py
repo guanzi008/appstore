@@ -7,7 +7,7 @@ from pathlib import Path
 from appstore.appstore_client import AppStoreClient
 from appstore.capabilities import CapabilityCache, system_lines_for_arch
 from appstore.models import AppRecord, PackageInfo, PackageRecord, ReleaseRecord, TargetRecord, UploadedFileRef
-from appstore.platforms import PlatformMappingError, normalize_package_arch, resolve_store_arch
+from appstore.platforms import PlatformMappingError, normalize_package_arch, resolve_store_arch, system_line_scope
 from appstore.update_payload import (
     DRAFT_STATUS,
     baseline_ids_from_value,
@@ -114,22 +114,18 @@ def _append_unique_baseline_entry(sequence: list[dict], system_code: str, baseli
             sequence.append(entry)
 
 
-def _origin_pkg_arch_matches(origin_pkg: dict, package_info: PackageInfo) -> bool:
-    normalized = normalize_origin_pkg(origin_pkg)
-    raw_arch = normalized.get("pkg_arch") or normalized.get("pkgArch") or ""
-    return normalize_package_arch(raw_arch) == normalize_package_arch(package_info.pkg_arch)
-
-
 def _find_existing_origin_pkg(
-    existing_app_detail: dict | None,
+    origin_pkgs: list,
     *,
     package: PackageRecord,
     package_info: PackageInfo,
-) -> dict:
-    detail_data = extract_detail_data(existing_app_detail)
+) -> tuple[int, dict]:
     expected_type = PKG_TYPE_MAP[(package.package_family, package.package_format)]
-    for origin_pkg in detail_data.get("app_origin_pkgs") or ():
+    candidates: dict[int, dict] = {}
+    for index, origin_pkg in enumerate(origin_pkgs):
         if not isinstance(origin_pkg, dict):
+            continue
+        if package.origin_id and str(origin_pkg.get("id", "")).strip() != package.origin_id:
             continue
         normalized = normalize_origin_pkg(origin_pkg)
         pkg_name = str(normalized.get("pkg_name", "") or "").strip()
@@ -139,41 +135,22 @@ def _find_existing_origin_pkg(
             continue
         if str(normalized.get("pkgType", "") or "").strip() != str(expected_type):
             continue
-        if not _origin_pkg_arch_matches(normalized, package_info):
+        if normalize_package_arch(normalized["pkg_arch"]) != normalize_package_arch(package_info.pkg_arch):
             continue
-        return origin_pkg
+        if package.file_path.parts[:1] == ("online",) and package_info.sha256 and normalized["sha256"] != package_info.sha256:
+            continue
+        candidates[index] = origin_pkg
+    if len(candidates) == 1:
+        return next(iter(candidates.items()))
+    parts = package.file_path.parts
+    if len(parts) >= 6 and parts[0] == "online" and parts[2].isdigit():
+        index = int(parts[2])
+        if index in candidates:
+            return index, candidates[index]
     raise ValidationError(
-        f"existing package row not found for {package_info.pkg_name} "
-        f"{package_info.pkg_version} {package_info.pkg_arch}"
+        f"无法定位线上安装包 {package_info.pkg_name} {package_info.pkg_version} "
+        f"（{package_info.pkg_arch}），请重新打开应用后重试。"
     )
-
-
-def _find_replacement_origin_pkg(
-    existing_app_detail: dict | None,
-    *,
-    package: PackageRecord,
-    package_info: PackageInfo,
-) -> dict | None:
-    detail_data = extract_detail_data(existing_app_detail)
-    expected_type = PKG_TYPE_MAP[(package.package_family, package.package_format)]
-    candidates: list[tuple[int, int, int, dict]] = []
-    for index, origin_pkg in enumerate(detail_data.get("app_origin_pkgs") or ()):
-        if not isinstance(origin_pkg, dict):
-            continue
-        normalized = normalize_origin_pkg(origin_pkg)
-        pkg_name = str(normalized.get("pkg_name", "") or "").strip()
-        if pkg_name and pkg_name != package_info.pkg_name:
-            continue
-        if str(normalized.get("pkgType", "") or "").strip() != str(expected_type):
-            continue
-        if not _origin_pkg_arch_matches(normalized, package_info):
-            continue
-        system_count = len(normalized.get("system_platform") or ())
-        baseline_count = len(normalized.get("baseline") or ())
-        candidates.append((system_count, baseline_count, -index, origin_pkg))
-    if not candidates:
-        return None
-    return max(candidates, key=lambda item: item[:3])[3]
 
 
 def _fit_values_from_origin_pkgs(origin_pkgs: list[dict]) -> tuple[list[str], list[str], list[str], list[str]]:
@@ -253,7 +230,7 @@ def validate_release_group(
 
     system_lines = _get_system_lines(capability_cache, package_family)
     validated_packages: list[ValidatedPackage] = []
-    seen_arch_system_version: set[tuple[str, str, str]] = set()
+    assignments: dict[str, set[tuple[str, bool, str]]] = {}
     for package in packages:
         _assert_package_supported(package)
         package_info = inspected_by_package[package.package_key]
@@ -268,15 +245,23 @@ def validate_release_group(
         if not targets:
             raise ValidationError(f"package has no targets: {package.package_key}")
         allowed_lines = system_lines_for_arch(capability_cache, package_family, inspected_arch_code)
+        online = package.file_path.parts[:1] == ("online",)
         for target in targets:
             _assert_target_supported(package_family, target, capability_cache)
-            if package.file_path.parts[:1] != ("online",) and target.sup_sys_code not in allowed_lines:
+            if not online and target.sup_sys_code not in allowed_lines:
                 label = system_lines[target.sup_sys_code].label
                 raise ValidationError(f"{package.file_path.name}（{package_info.pkg_arch}）当前不支持系统线 {label}。")
-            collision_key = (inspected_arch_code, target.sup_sys_code, package_info.pkg_version)
-            if collision_key in seen_arch_system_version:
-                raise ValidationError("same architecture/system/version collision in release")
-            seen_arch_system_version.add(collision_key)
+            owners = assignments.setdefault(system_line_scope(package_family, target.sup_sys_code), set())
+            for other_arch, other_online, other_package_key in owners:
+                if other_package_key == package.package_key:
+                    continue
+                if inspected_arch_code == other_arch and online != other_online:
+                    # A local package takes over this range from an online package.
+                    continue
+                if inspected_arch_code == other_arch or "0" in (inspected_arch_code, other_arch):
+                    label = system_lines[target.sup_sys_code].label
+                    raise ValidationError(f"{package.file_path.name}（{package_info.pkg_arch}）的系统线 {label} 与其他安装包冲突。")
+            owners.add((inspected_arch_code, online, package.package_key))
         validated_packages.append(
             ValidatedPackage(package=package, package_info=package_info, targets=targets)
         )
@@ -311,6 +296,8 @@ def build_release_payload(
     fit_unsupported_ids: list[str] = []
     fit_arch_codes: list[str] = []
     origin_pkgs: list[dict] = []
+    detail_data = extract_detail_data(existing_app_detail)
+    existing_origin_pkgs = list(detail_data.get("app_origin_pkgs") or ())
     for index, validated_package in enumerate(validated_release.packages):
         package = validated_package.package
         package_info = validated_package.package_info
@@ -348,8 +335,8 @@ def build_release_payload(
         if upload_ref is None:
             if existing_app_detail is None:
                 raise ValidationError(f"package upload missing for {package.package_key}")
-            existing_origin_pkg = _find_existing_origin_pkg(
-                existing_app_detail,
+            origin_index, existing_origin_pkg = _find_existing_origin_pkg(
+                existing_origin_pkgs,
                 package=package,
                 package_info=package_info,
             )
@@ -361,29 +348,16 @@ def build_release_payload(
                 or _upload_time_label()
             )
         else:
-            existing_origin_pkg = _find_replacement_origin_pkg(
-                existing_app_detail,
-                package=package,
-                package_info=package_info,
-            )
-            origin_pkg = normalize_origin_pkg(existing_origin_pkg) if existing_origin_pkg is not None else {}
-            origin_pkg.update(
-                {
-                    "pkg_name": package_info.pkg_name,
-                    "pkg_version": package_info.pkg_version,
-                    "pkg_arch": arch_code,
-                    "pkgArch": arch_label,
-                    "pkgType": PKG_TYPE_MAP[(package.package_family, package.package_format)],
-                    "pkg_mode": 0,
-                    "pkgChannel": package.pkg_channel or origin_pkg.get("pkgChannel") or None,
-                    "sums": 0,
-                    "pkg_size": package_info.pkg_size,
-                    "sha256": package_info.sha256,
-                    "file_save_key": upload_ref.file_save_key,
-                    "progressPercent": 100,
-                    "upload_time": _upload_time_label(),
-                }
-            )
+            origin_pkg = {
+                "pkg_mode": 0,
+                "pkgChannel": package.pkg_channel or None,
+                "sums": 0,
+                "pkg_size": package_info.pkg_size,
+                "sha256": package_info.sha256,
+                "file_save_key": upload_ref.file_save_key,
+                "progressPercent": 100,
+                "upload_time": _upload_time_label(),
+            }
         origin_pkg.update(
             {
                 "pkg_name": package_info.pkg_name,
@@ -401,7 +375,10 @@ def build_release_payload(
                 "systemStr": " ".join(system_labels),
             }
         )
-        origin_pkgs.append(origin_pkg)
+        if upload_ref is None:
+            existing_origin_pkgs[origin_index] = origin_pkg
+        else:
+            origin_pkgs.append(origin_pkg)
 
     package_install_mode = 1 if validated_release.package_family == "deb" else 2
     region_codes = _resolve_region_codes(validated_release.release.region)
@@ -410,7 +387,11 @@ def build_release_payload(
     motherboard_codes = getattr(validated_release.release, "motherboard_codes", None)
     if existing_app_detail is not None:
         overrides = existing_app_overrides or {}
-        merged_origin_pkgs = merge_origin_pkgs(existing_app_detail, origin_pkgs)
+        merged_origin_pkgs = merge_origin_pkgs(
+            {"app_origin_pkgs": existing_origin_pkgs},
+            origin_pkgs,
+            system_line_labels=validated_release.system_line_labels,
+        )
         release_note = validated_release.release.note
         package_notes = None
         if current_package_notes is not None:

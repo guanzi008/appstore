@@ -28,6 +28,7 @@ SYSTEM_PLATFORMS = {
 }
 
 ARCHITECTURES = {
+    "all": StoreArch("all", "0", "全架构"),
     "amd64": StoreArch("amd64", "4", "X86"),
     "arm64": StoreArch("arm64", "3", "ARM"),
     "loong64": StoreArch("loong64", "6", "loong"),
@@ -41,6 +42,7 @@ ARCHITECTURES = {
 _ARCH_ALIASES = {
     "x86": "amd64", "x86_64": "amd64", "x86-64": "amd64", "x64": "amd64",
     "aarch64": "arm64", "arm": "arm64", "armv8": "arm64", "loong": "loong64", "mips64el": "mips64",
+    "全架构": "all",
 }
 _ARCH_BY_CODE = {arch.code: arch.manifest_value for arch in ARCHITECTURES.values()}
 
@@ -48,6 +50,11 @@ _ARCH_BY_CODE = {arch.code: arch.manifest_value for arch in ARCHITECTURES.values
 def normalize_package_arch(value: str) -> str:
     normalized = value.strip().lower()
     return _ARCH_BY_CODE.get(normalized, _ARCH_ALIASES.get(normalized, normalized))
+
+
+def system_line_scope(package_family: str, code: str) -> str:
+    # The store treats the Home/Student and the two V23 lines as overlapping.
+    return {"7": "3", "12": "11"}.get(code, code) if package_family == "deb" else code
 
 
 def resolve_store_platform(value: str) -> StorePlatform:

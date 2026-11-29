@@ -10,8 +10,7 @@ class ImagePreview;
 class QLabel;
 class QLineEdit;
 class QPushButton;
-class QScrollArea;
-class QVBoxLayout;
+class QTableWidget;
 class QTabWidget;
 class QTextEdit;
 
@@ -65,6 +64,5 @@ private:
     QCheckBox *m_regionChina = nullptr;
     QCheckBox *m_regionGlobal = nullptr;
     QCheckBox *m_replaceAssetsCheck = nullptr;
-    QScrollArea *m_packageScroll = nullptr;
-    QVBoxLayout *m_packageLayout = nullptr;
+    QTableWidget *m_packageTable = nullptr;
 };

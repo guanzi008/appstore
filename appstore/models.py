@@ -44,6 +44,7 @@ class PackageRecord:
     declared_arch: str = ""
     pkg_channel: str = ""
     note: str = ""
+    origin_id: str = ""
 
 
 @dataclass(frozen=True)

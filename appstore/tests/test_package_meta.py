@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from subprocess import CompletedProcess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -51,6 +52,16 @@ def _fake_package(path: Path | str) -> PackageMetadata:
 
 
 class PackageMetaTests(unittest.TestCase):
+    def test_one_application_group_accepts_multiple_versions_of_the_same_architecture(self) -> None:
+        paths = (Path("/tmp/demo_1.0_amd64.deb"), Path("/tmp/demo_2.0_amd64.deb"))
+        packages = [replace(_fake_package(path), pkg_version=version) for path, version in zip(paths, ("1.0", "2.0"))]
+        with patch("ui.package_meta.analyze_package", side_effect=packages * 2):
+            single = analyze_package_group(paths)
+            grouped = analyze_package_groups(paths)
+        self.assertEqual(grouped, (single,))
+        self.assertEqual(single.pkg_versions, ("1.0", "2.0"))
+        self.assertEqual(single.pkg_arches, ("amd64",))
+
     def test_analyze_package_groups_partitions_different_apps(self) -> None:
         with patch("ui.package_meta.analyze_package", side_effect=_fake_package):
             groups = analyze_package_groups(

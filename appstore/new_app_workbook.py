@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -234,13 +235,10 @@ def prepare_new_app_workbook(
     family = package_infos[0].package_family
     package_format = package_infos[0].package_format
     pkg_name = package_infos[0].pkg_name
-    pkg_version = package_infos[0].pkg_version
     if any(info.package_family != family for info in package_infos):
         raise ValueError("all packages must belong to the same package family")
     if any(info.pkg_name != pkg_name for info in package_infos):
         raise ValueError("all packages must have the same pkg_name")
-    if any(info.pkg_version != pkg_version for info in package_infos):
-        raise ValueError("all packages must have the same pkg_version")
 
     normalized_app_key = app_key.strip() or pkg_name
     normalized_app_name = app_name_zh.strip() or pkg_name
@@ -260,10 +258,12 @@ def prepare_new_app_workbook(
         template for template in build_system_templates(cache) if template.package_family == family
     )
     requested_codes = tuple(dict.fromkeys(str(code).strip() for code in system_line_codes if str(code).strip()))
+    arch_counts = Counter(normalize_package_arch(info.pkg_arch) for info in package_infos)
+    has_universal_package = len(arch_counts) > 1 and "all" in arch_counts
     codes_by_arch: dict[str, set[str]] = {}
-    for arch in dict.fromkeys(normalize_package_arch(info.pkg_arch) for info in package_infos):
+    for arch, count in arch_counts.items():
         allowed_lines = system_lines_for_arch(cache, family, resolve_store_arch(arch).code)
-        codes_by_arch[arch] = set(requested_codes).intersection(allowed_lines)
+        codes_by_arch[arch] = set(requested_codes).intersection(allowed_lines) if count == 1 and not has_universal_package else set()
     selected_codes = tuple(code for code in requested_codes if any(code in codes for codes in codes_by_arch.values()))
 
     workbook = Workbook()

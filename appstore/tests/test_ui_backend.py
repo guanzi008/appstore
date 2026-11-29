@@ -509,17 +509,17 @@ class UiCppBridgeOnlineDetailTests(unittest.TestCase):
 
     def test_import_appends_local_packages_and_keeps_workspace_edits(self) -> None:
         old_path = Path("/tmp/demo_2.0_loongarch64.deb")
-        new_path = Path("/tmp/demo_2.0_loong64.deb")
+        new_path = Path("/tmp/demo_2.1_loong64.deb")
         arm_path = "online://draft/arm64"
         online_loong_path = "online://draft/loong64"
         first_batch = _make_package_group(old_path, pkg_name="demo", pkg_version="2.0", pkg_arch="loongarch64")
-        second_batch = _make_package_group(new_path, pkg_name="demo", pkg_version="2.0", pkg_arch="loong64")
+        second_batch = _make_package_group(new_path, pkg_name="demo", pkg_version="2.1", pkg_arch="loong64")
         combined = PackageGroup(packages=first_batch.packages + second_batch.packages)
         local_loongarch = {"path": str(old_path), "arch": "loongarch64"}
         local_loong = {"path": str(new_path), "arch": "loong64"}
         local_target = {"package_path": str(old_path), "package_arch": "loongarch64", "code": "2", "selected": False}
         group = {
-            "key": "demo|2.0|deb|deb", "pkg_name": "demo", "pkg_version": "2.0",
+            "key": "demo|deb", "pkg_name": "demo", "pkg_version": "2.0, 2.1",
             "package_family": "deb", "package_format": "deb",
             "packages": [local_loongarch, local_loong],
             "targets": [
@@ -570,9 +570,10 @@ class UiCppBridgeOnlineDetailTests(unittest.TestCase):
             })["groups"][0]
 
         self.assertEqual([call.args[0] for call in analyze.call_args_list], [[old_path], [old_path, new_path]])
-        self.assertCountEqual([package["path"] for package in result["packages"]], [str(old_path), str(new_path), arm_path])
+        self.assertCountEqual([package["path"] for package in result["packages"]],
+                              [str(old_path), str(new_path), arm_path, online_loong_path])
         self.assertFalse(result["online_only"])
-        self.assertEqual(result["pkg_version"], "2.0")
+        self.assertEqual(result["pkg_version"], "2.0, 2.1")
         self.assertEqual(result["submission_mode"], "update")
         self.assertEqual(result["app_name_zh"], "编辑后的名称")
         self.assertEqual(result["screenshot_paths"], ["/tmp/edited-shot.png"])
@@ -614,9 +615,12 @@ class UiCppBridgeOnlineDetailTests(unittest.TestCase):
         refreshed = _refresh_group_system_lines(group, cache, UIPreferences())
         self.assertEqual(refreshed, rows)
 
-    def test_replacement_inherits_selected_lines_from_multiple_rows_of_the_same_arch(self) -> None:
-        package = {"path": "/new.deb", "arch": "loong64"}
-        local = {"packages": [package], "targets": [{"package_path": "/new.deb", "code": code} for code in ("11", "21")]}
+    def test_multiple_online_rows_of_the_same_arch_require_selecting_the_local_range(self) -> None:
+        package = {"path": "/new.deb", "arch": "loong64", "version": "1.0"}
+        local = {"packages": [package], "targets": [
+            {"package_path": "/new.deb", "code": code, "selected": code == "11", "baseline_id": "2300"}
+            for code in ("11", "21")
+        ]}
         online = {"targets": [
             {"package_path": "old-a", "package_arch": "loong64", "code": "11", "selected": True},
             {"package_path": "old-a", "package_arch": "loong64", "code": "21", "selected": False},
@@ -624,7 +628,8 @@ class UiCppBridgeOnlineDetailTests(unittest.TestCase):
             {"package_path": "old-c", "package_arch": "loongarch64", "code": "2", "selected": True},
         ]}
         selected = _targets_for_auto_matched_packages(local, online, [package])
-        self.assertEqual([row["code"] for row in selected if row["selected"]], ["11", "21"])
+        self.assertEqual([row["code"] for row in selected], ["11", "21"])
+        self.assertFalse(any(row["selected"] or row["baseline_id"] for row in selected))
 
     def test_submission_preprocesses_imported_assets_and_reuses_checked_assets(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -749,7 +754,7 @@ class UiCppBridgeOnlineDetailTests(unittest.TestCase):
             self.assertEqual(group["icon_path"], "/tmp/online-labelnova.png")
             self.assertEqual(group["packages"][0]["icon_path"], "/tmp/online-labelnova.png")
             self.assertEqual(group["screenshot_paths"], ["/tmp/online-shot-1.png", "/tmp/online-shot-2.png"])
-            self.assertEqual(len(group["packages"]), 2)
+            self.assertEqual(len(group["packages"]), 3)
             self.assertEqual(group["packages"][0]["path"], str(package_path))
             self.assertEqual(group["packages"][0]["arch"], "amd64")
             self.assertEqual(group["packages"][1]["arch"], "arm64")
@@ -765,8 +770,8 @@ class UiCppBridgeOnlineDetailTests(unittest.TestCase):
 
             with patch("ui.cpp_bridge.analyze_package_group", return_value=package_group):
                 payload_group = _group_payload_to_package_group(group)
-            self.assertEqual(len(payload_group.packages), 2)
-            self.assertEqual([package.pkg_arch for package in payload_group.packages], ["amd64", "arm64"])
+            self.assertEqual(len(payload_group.packages), 3)
+            self.assertEqual([package.pkg_arch for package in payload_group.packages], ["amd64", "arm64", "amd64"])
 
     def test_local_package_auto_match_filters_same_name_by_package_family(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -93,22 +93,9 @@ QJsonArray selectedBaselines(const QJsonObject &target)
     return selected.isEmpty() ? singleStringArray(target.value(QStringLiteral("baseline_id")).toString()) : selected;
 }
 
-QString systemLineTitle(const QJsonObject &target)
-{
-    const QString title = stringValue(target, QStringLiteral("label"), target.value(QStringLiteral("code")).toString(QStringLiteral("-")));
-    const QStringList prefixes{QStringLiteral("professional"), QStringLiteral("community"), QStringLiteral("education")};
-    const QStringList names{QStringLiteral("专业版"), QStringLiteral("社区版"), QStringLiteral("教育版")};
-    for (int index = 0; index < prefixes.size(); ++index) {
-        if (title.startsWith(prefixes.at(index), Qt::CaseInsensitive)) {
-            return names.at(index) + title.mid(prefixes.at(index).size());
-        }
-    }
-    return title;
-}
-
 QString systemSectionName(const QJsonObject &target)
 {
-    const QString title = systemLineTitle(target);
+    const QString title = TargetMatrixPanel::systemLineLabel(target);
     if (title.contains(QStringLiteral("专业"))) {
         return QStringLiteral("专业版");
     }
@@ -395,11 +382,11 @@ private:
         int row = 1;
         for (int index : indexes) {
             const QJsonObject target = targets.at(index).toObject();
-            auto *checkBox = new QCheckBox(systemLineTitle(target), parent);
+            auto *checkBox = new QCheckBox(TargetMatrixPanel::systemLineLabel(target), parent);
             checkBox->setChecked(target.value(QStringLiteral("selected")).toBool(false));
             checkBox->setToolTip(QStringLiteral("系统线 %1").arg(target.value(QStringLiteral("code")).toString()));
             const QJsonArray options = target.value(QStringLiteral("baseline_options")).toArray();
-            const QString title = systemLineTitle(target) + QStringLiteral(" · ");
+            const QString title = TargetMatrixPanel::systemLineLabel(target) + QStringLiteral(" · ");
             auto *baseline = new VersionPicker(options, selectedBaselines(target), title + QStringLiteral("兼容基线"),
                                                QStringLiteral("商店默认"), parent);
             auto *unsupported = new VersionPicker(options, target.value(QStringLiteral("unsupported_baseline_ids")).toArray(),
@@ -524,21 +511,35 @@ QStringList TargetMatrixPanel::selectedSystemLines(const QJsonObject &group, con
     QStringList labels;
     for (const QJsonValue &value : filteredTargets(group, packagePath)) {
         const QJsonObject target = value.toObject();
-        if (!target.value(QStringLiteral("selected")).toBool(false)) {
-            continue;
+        if (target.value(QStringLiteral("selected")).toBool(false)) {
+            labels.append(systemLineLabel(target, true));
         }
-        const int baselines = selectedBaselines(target).size();
-        const int exclusions = target.value(QStringLiteral("unsupported_baseline_ids")).toArray().size();
-        QString label = systemLineTitle(target);
-        if (baselines > 0) {
-            label += QStringLiteral(" · %1 个基线").arg(baselines);
-        }
-        if (exclusions > 0) {
-            label += QStringLiteral(" · 排除 %1 个版本").arg(exclusions);
-        }
-        labels.append(label);
     }
     return labels;
+}
+
+QString TargetMatrixPanel::systemLineLabel(const QJsonObject &target, bool includeVersionCounts)
+{
+    QString title = stringValue(target, QStringLiteral("label"), target.value(QStringLiteral("code")).toString(QStringLiteral("-")));
+    const QStringList prefixes{QStringLiteral("professional"), QStringLiteral("community"), QStringLiteral("education")};
+    const QStringList names{QStringLiteral("专业版"), QStringLiteral("社区版"), QStringLiteral("教育版")};
+    for (int index = 0; index < prefixes.size(); ++index) {
+        if (title.startsWith(prefixes.at(index), Qt::CaseInsensitive)) {
+            title.replace(0, prefixes.at(index).size(), names.at(index));
+            break;
+        }
+    }
+    if (includeVersionCounts) {
+        const int baselines = selectedBaselines(target).size();
+        const int exclusions = target.value(QStringLiteral("unsupported_baseline_ids")).toArray().size();
+        if (baselines > 0) {
+            title += QStringLiteral("（%1 个基线）").arg(baselines);
+        }
+        if (exclusions > 0) {
+            title += QStringLiteral("（排除 %1 个版本）").arg(exclusions);
+        }
+    }
+    return title;
 }
 
 void TargetMatrixPanel::buildUi()

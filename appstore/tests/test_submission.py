@@ -335,6 +335,46 @@ class GroupedSubmissionTests(unittest.TestCase):
         )
         self.assertEqual(payload["app_info"]["app_fit_info"]["system_platform"], [{"code": 11}, {"code": 21}])
 
+        partial = replace(validated, packages=(replace(
+            validated.packages[0],
+            package_info=replace(validated.packages[0].package_info, pkg_version="3.3.3"),
+            targets=validated.packages[0].targets[:1],
+        ),))
+        split_payload = build_release_payload(
+            partial,
+            uploads_by_package={"pkg-new-x86": UploadedFileRef("temppkg", "new-x86", 20, "new-hash")},
+            app_uploads=None, target_app_id="42", existing_app_detail=existing_detail,
+        )
+        retained, uploaded = split_payload["app_info"]["app_origin_pkgs"]
+        self.assertEqual((retained["id"], retained["file_save_key"], retained["system_platform"]),
+                         ("origin-row-x86", "old-x86", ["21"]))
+        self.assertEqual(retained["baseline"], [{"system_platform": 21, "id": "2500"}])
+        self.assertEqual(retained["systemStr"], _cache().deb_system_lines["21"].label)
+        self.assertEqual((uploaded["pkg_version"], uploaded["file_save_key"], uploaded["system_platform"]),
+                         ("3.3.3", "new-x86", ["11"]))
+        self.assertNotIn("id", uploaded)
+
+    def test_edits_two_online_rows_with_the_same_version_and_architecture(self) -> None:
+        records = tuple(
+            PackageRecord(index, "demo", "stable", key, "deb", "deb", Path(f"online/app/{index}/demo/1.0/amd64"),
+                          declared_arch="amd64", origin_id=key)
+            for index, key in enumerate(("old-a", "old-b"))
+        )
+        inspected = {row.package_key: PackageInfo("demo", "1.0", "amd64", 1, "", row.file_path) for row in records}
+        targets = {key: (TargetRecord(30, "demo", "stable", key, code),)
+                   for key, code in (("old-a", "21"), ("old-b", "11"))}
+        validated = validate_release_group(_app(), _release(), records, targets, inspected, _cache())
+        online_rows = [
+            {"id": key, "pkg_name": "demo", "pkg_version": "1.0", "pkg_arch": "4",
+             "pkgType": 11, "supSys": code, "file_save_key": key + "-file"}
+            for key, code in (("old-b", "21"), ("old-a", "11"))
+        ]
+        payload = build_release_payload(validated, {}, None, "42", {"app_origin_pkgs": online_rows})
+        self.assertEqual(
+            [(row["id"], row["file_save_key"], row["system_platform"]) for row in payload["app_info"]["app_origin_pkgs"]],
+            [("old-b", "old-b-file", ["11"]), ("old-a", "old-a-file", ["21"])],
+        )
+
     def test_updating_each_loong_architecture_preserves_the_other_package(self) -> None:
         architectures = (
             ("loongarch64", "5", "11", "2300"),
@@ -775,7 +815,7 @@ class GroupedSubmissionTests(unittest.TestCase):
         self.assertEqual(payload["app_info"]["app_origin_pkgs"][0]["supBlineVer"], "2300,2301")
         self.assertEqual(payload["app_info"]["app_fit_info"]["baseline"], [{"id": "2300"}, {"id": "2301"}])
 
-    def test_validate_release_group_rejects_same_arch_system_version_collision(self) -> None:
+    def test_validate_release_group_uses_system_lines_to_distinguish_same_architecture_packages(self) -> None:
         app = _app()
         release = _release()
         packages = (
@@ -784,15 +824,19 @@ class GroupedSubmissionTests(unittest.TestCase):
         )
         inspected = {
             "pkg-a": PackageInfo("demo", "1.0.0", "amd64", 1, "hash1", Path("/tmp/demo-1.deb")),
-            "pkg-b": PackageInfo("demo", "1.0.0", "amd64", 2, "hash2", Path("/tmp/demo-2.deb")),
+            "pkg-b": PackageInfo("demo", "2.0.0", "amd64", 2, "hash2", Path("/tmp/demo-2.deb")),
         }
         targets = {
             "pkg-a": (TargetRecord(30, "demo", "stable", "pkg-a", "11", baseline_id="2300"),),
             "pkg-b": (TargetRecord(31, "demo", "stable", "pkg-b", "11", baseline_id="2300"),),
         }
 
-        with self.assertRaisesRegex(ValidationError, "same architecture/system/version collision"):
+        with self.assertRaisesRegex(ValidationError, "系统线 .*冲突"):
             validate_release_group(app, release, packages, targets, inspected, _cache())
+
+        targets["pkg-b"] = (TargetRecord(31, "demo", "stable", "pkg-b", "21", baseline_id="2500"),)
+        validated = validate_release_group(app, release, packages, targets, inspected, _cache())
+        self.assertEqual([row.package_info.pkg_version for row in validated.packages], ["1.0.0", "2.0.0"])
 
     def test_validate_release_group_allows_missing_baseline_and_rejects_invalid_baseline(self) -> None:
         app = _app()
@@ -853,7 +897,7 @@ class GroupedSubmissionTests(unittest.TestCase):
             "pkg-b": (TargetRecord(31, "demo", "stable", "pkg-b", "11", baseline_id="2300"),),
         }
 
-        with self.assertRaisesRegex(ValidationError, "same architecture/system/version collision"):
+        with self.assertRaisesRegex(ValidationError, "系统线 .*冲突"):
             validate_release_group(app, release, packages, targets, inspected, _cache())
 
     def test_validate_release_group_rejects_unknown_system_line(self) -> None:

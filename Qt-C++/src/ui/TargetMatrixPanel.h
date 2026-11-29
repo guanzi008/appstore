@@ -19,6 +19,7 @@ public:
 
     static bool editTargets(QJsonObject *group, const QString &packagePath, QWidget *parent = nullptr);
     static QStringList selectedSystemLines(const QJsonObject &group, const QString &packagePath);
+    static QString systemLineLabel(const QJsonObject &target, bool includeVersionCounts = false);
 
     void setGroup(const QJsonObject &group);
     void setSelectedPackagePath(const QString &packagePath);

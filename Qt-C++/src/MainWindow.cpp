@@ -27,6 +27,7 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QImageReader>
@@ -41,6 +42,7 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStackedWidget>
@@ -202,7 +204,7 @@ QString friendlyFailureMessage(const QString &command, const QString &message)
 {
     const QString compactMessage = message.simplified();
     if (command == QStringLiteral("analyze") && compactMessage.startsWith(QStringLiteral("mixed package "))) {
-        return QStringLiteral("同一组安装包需要相同的包名、版本和类型。点击「我的应用」可开始导入另一组。");
+        return QStringLiteral("同一应用的安装包需要相同的包名和类型。点击「我的应用」可开始导入另一组。");
     }
     if (command == QStringLiteral("capture_screenshots")) {
         if (compactMessage.contains(QStringLiteral("timed out waiting for window"))) {
@@ -263,13 +265,19 @@ bool shouldShowBlockingFailureDialog(const QString &command)
         || command == QStringLiteral("logout");
 }
 
+bool isOnlinePackage(const QJsonObject &package)
+{
+    return package.value(QStringLiteral("online")).toBool()
+        || package.value(QStringLiteral("path")).toString().startsWith(QStringLiteral("online://"));
+}
+
 bool groupHasPackages(const QJsonObject &group)
 {
     const QJsonArray packages = group.value(QStringLiteral("packages")).toArray();
     for (const QJsonValue &value : packages) {
         const QJsonObject package = value.toObject();
         const QString path = package.value(QStringLiteral("path")).toString().trimmed();
-        if (!path.isEmpty() && !path.startsWith(QStringLiteral("online://")) && !package.value(QStringLiteral("online")).toBool(false)) {
+        if (!path.isEmpty() && !isOnlinePackage(package)) {
             return true;
         }
     }
@@ -416,13 +424,90 @@ QString packageLabel(const QJsonObject &package)
     const QString version = package.value(QStringLiteral("version")).toString().trimmed();
     const QString arch = package.value(QStringLiteral("arch")).toString().trimmed();
     QString title = pkgName.isEmpty() ? fileName : pkgName;
-    if (!version.isEmpty() && !title.contains(version)) {
+    if (!version.isEmpty() && (!pkgName.isEmpty() || !title.contains(version))) {
         title = QStringLiteral("%1 %2").arg(title, version);
     }
     if (title.isEmpty()) {
         return QStringLiteral("未选择包");
     }
     return arch.isEmpty() ? title : QStringLiteral("%1  ·  %2").arg(title, arch);
+}
+
+QStringList publishPackageRows(const QJsonArray &packages, const QJsonArray &targets)
+{
+    QSet<QString> onlinePaths;
+    for (const QJsonValue &value : packages) {
+        const QJsonObject package = value.toObject();
+        if (isOnlinePackage(package)) {
+            onlinePaths.insert(package.value(QStringLiteral("path")).toString());
+        }
+    }
+
+    QHash<QString, QJsonArray> targetsByPath;
+    QHash<QString, QSet<QString>> pathsByScope;
+    QHash<QString, QString> archByPath;
+    for (const QJsonValue &value : targets) {
+        const QJsonObject target = value.toObject();
+        if (!target.value(QStringLiteral("selected")).toBool()) {
+            continue;
+        }
+        const QString path = target.value(QStringLiteral("package_path")).toString();
+        const QString scope = AppJson::stringValue(target, QStringLiteral("scope"), target.value(QStringLiteral("code")).toString());
+        targetsByPath[path].append(target);
+        pathsByScope[scope].insert(path);
+        archByPath.insert(path, target.value(QStringLiteral("package_arch")).toString());
+    }
+
+    QStringList rows;
+    for (const QJsonValue &value : packages) {
+        const QJsonObject package = value.toObject();
+        const QString path = package.value(QStringLiteral("path")).toString();
+        const bool online = onlinePaths.contains(path);
+        const QString arch = archByPath.value(path);
+        QStringList kept, changed, conflicts;
+        for (const QJsonValue &targetValue : targetsByPath.value(path)) {
+            const QJsonObject target = targetValue.toObject();
+            const QString scope = AppJson::stringValue(target, QStringLiteral("scope"), target.value(QStringLiteral("code")).toString());
+            bool overlaps = false;
+            bool conflict = false;
+            for (const QString &peer : pathsByScope.value(scope)) {
+                const QString peerArch = archByPath.value(peer);
+                const bool sameArch = peerArch == arch;
+                if (peer == path || (!sameArch && arch != QStringLiteral("all") && peerArch != QStringLiteral("all"))) {
+                    continue;
+                }
+                if (!sameArch || online == onlinePaths.contains(peer)) {
+                    conflict = true;
+                    break;
+                }
+                overlaps = true;
+            }
+            const QString label = TargetMatrixPanel::systemLineLabel(target, true);
+            if (conflict) {
+                conflicts.append(label);
+            } else if (overlaps) {
+                changed.append(label);
+            } else {
+                kept.append(label);
+            }
+        }
+
+        QStringList summary{packageLabel(package)};
+        if (!kept.isEmpty()) {
+            summary.append((online ? QStringLiteral("保留 ") : QStringLiteral("新增 ")) + kept.join(QStringLiteral("、")));
+        }
+        if (!changed.isEmpty()) {
+            summary.append((online ? QStringLiteral("由新包接管 ") : QStringLiteral("更新 ")) + changed.join(QStringLiteral("、")));
+        }
+        if (!conflicts.isEmpty()) {
+            summary.append(QStringLiteral("适配范围冲突 ") + conflicts.join(QStringLiteral("、")));
+        }
+        if (summary.size() == 1) {
+            summary.append(QStringLiteral("未选择系统线"));
+        }
+        rows.append(summary.join(QStringLiteral("  ·  ")));
+    }
+    return rows;
 }
 
 QJsonObject withoutDraftPackageRows(QJsonObject group)
@@ -816,7 +901,7 @@ void MainWindow::handleBridgeFinished(const QString &command, const QJsonObject 
         }
         m_sidebar->setTaskState(QStringLiteral("parse"), QStringLiteral("done"), QStringLiteral("已选择应用"));
         m_workflowBar->setStepStates(StepState::Idle, StepState::Idle, StepState::Idle, StepState::Idle);
-        m_workflowBar->setStatusText(QStringLiteral("已选择我的应用：%1。可直接提交文案、截图或适配项更新；拖入新包则更新安装包。").arg(appName));
+        m_workflowBar->setStatusText(QStringLiteral("已选择 %1。可修改资料和适配范围，也可导入安装包以新增或更新系统线。").arg(appName));
         return;
     }
 
@@ -1110,16 +1195,10 @@ void MainWindow::renderCurrentGroup()
     m_workspacePages->setCurrentWidget(hasGroup ? static_cast<QWidget *>(m_workspaceTabs) : m_homePage);
     m_workflowBar->setPublishControlsVisible(hasGroup && m_workspaceTabs->currentWidget() == m_publishPage,
         !m_currentGroup.value(QStringLiteral("draft_detail_id")).toString().isEmpty());
-    m_publishSummaryLabel->setText(QStringLiteral("%1 · %2 个安装包")
-                                      .arg(displayName)
-                                      .arg(m_currentGroup.value(QStringLiteral("packages")).toArray().size()));
+    const QJsonArray packages = m_currentGroup.value(QStringLiteral("packages")).toArray();
+    m_publishSummaryLabel->setText(QStringLiteral("%1 · %2 个安装包").arg(displayName).arg(packages.size()));
     QStringList review{QStringLiteral("已加载 %1 张截图").arg(m_currentGroup.value(QStringLiteral("screenshot_paths")).toArray().size())};
-    for (const QJsonValue &value : m_currentGroup.value(QStringLiteral("packages")).toArray()) {
-        const QJsonObject package = value.toObject();
-        const QStringList lines = TargetMatrixPanel::selectedSystemLines(m_currentGroup, package.value(QStringLiteral("path")).toString());
-        const QString selection = lines.isEmpty() ? QStringLiteral("未选择系统线") : lines.join(QStringLiteral("、"));
-        review.append(QStringLiteral("%1  ·  %2").arg(packageLabel(package), selection));
-    }
+    review.append(publishPackageRows(packages, m_currentGroup.value(QStringLiteral("targets")).toArray()));
     m_publishDetailsLabel->setText(review.join(QLatin1Char('\n')));
     m_selectedPackagePath = effectiveSelectedPackagePath(m_currentGroup, m_selectedPackagePath);
     m_metadataPanel->setGroup(m_currentGroup);

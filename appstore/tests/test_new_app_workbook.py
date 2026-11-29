@@ -4,11 +4,12 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from openpyxl import load_workbook
 
 from appstore.capabilities import CapabilityCache, write_capability_cache
-from appstore.models import BaselineOption, SystemLine
+from appstore.models import BaselineOption, PackageInfo, SystemLine
 from appstore.new_app_workbook import prepare_new_app_workbook
 
 
@@ -82,3 +83,36 @@ class PrepareNewAppWorkbookTests(unittest.TestCase):
             self.assertEqual(workbook["packages"]["I2"].value, "2300")
             self.assertEqual(workbook["system_templates"]["A2"].value, "sys__deb__11")
             self.assertEqual(workbook["system_templates"]["A3"].value, "sys__deb__21")
+
+    def test_same_architecture_versions_get_separate_package_rows_without_conflicting_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            packages = tuple(
+                PackageInfo("demo", version, "amd64", 10, version, temp_root / f"demo_{version}_amd64.deb")
+                for version in ("1.0", "2.0")
+            )
+            cache_dir = temp_root / "cache"
+            write_capability_cache(cache_dir, CapabilityCache(
+                generated_at="2026-04-23T12:00:00+08:00",
+                deb_system_lines={"11": SystemLine(code="11", label="社区版V23", family="deb")},
+                linglong_system_lines={},
+                baseline_options={},
+            ))
+            output_path = temp_root / "packages.xlsx"
+            with patch("appstore.new_app_workbook.read_package_info", side_effect=packages):
+                prepared = prepare_new_app_workbook(
+                    packages=[str(package.file_path) for package in packages],
+                    output_path=output_path,
+                    capabilities_cache=cache_dir,
+                    system_line_codes=["11"],
+                )
+            self.assertEqual(prepared.selected_system_line_codes, ())
+            self.assertIn("system_line_codes", prepared.missing_fields)
+            workbook = load_workbook(output_path)
+            try:
+                rows = list(workbook["packages"].iter_rows(min_row=2, values_only=True))
+                self.assertEqual(len({row[3] for row in rows}), 2)
+                self.assertEqual({row[4] for row in rows}, {package.file_path.name for package in packages})
+                self.assertTrue(all(row[7] is None for row in rows))
+            finally:
+                workbook.close()

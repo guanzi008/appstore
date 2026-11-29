@@ -361,10 +361,15 @@ def build_target_options(
     preferences: UIPreferences | None = None,
 ) -> tuple[SystemTargetOption, ...]:
     preferences = preferences or UIPreferences(default_target_system_lines=default_target_system_lines or {})
+    arch_counts = Counter(normalize_package_arch(package.pkg_arch) for package in package_group.packages)
+    has_universal_package = len(arch_counts) > 1 and "all" in arch_counts
     result: list[SystemTargetOption] = []
     for package in package_group.packages:
         family = package.package_family
-        defaults = default_target_ranges(cache, family, package.pkg_arch, preferences)
+        defaults = (
+            default_target_ranges(cache, family, package.pkg_arch, preferences)
+            if arch_counts[normalize_package_arch(package.pkg_arch)] == 1 and not has_universal_package else {}
+        )
         lines = system_lines_for_arch(cache, family, store_arch_code(package.pkg_arch))
         for code, line in lines.items():
             baseline_options = tuple(
@@ -1245,16 +1250,14 @@ def _submit_grouped_release(
     save_draft: bool = False,
     current_package_notes: dict[str, str] | None = None,
 ) -> SubmissionResult:
-    selected = tuple(option for option in selected_targets if option.selected)
-    if not selected:
+    selected_by_path: dict[str, list[SystemTargetOption]] = {}
+    for option in selected_targets:
+        if option.selected:
+            selected_by_path.setdefault(option.package_path, []).append(option)
+    if not selected_by_path:
         raise RuntimeError("at least one target system line must be selected")
-    selected_by_path: dict[str, tuple[SystemTargetOption, ...]] = {}
     for package in package_group.packages:
-        normalized_path = str(package.path)
-        selected_by_path[normalized_path] = tuple(
-            option for option in selected if option.package_path == normalized_path
-        )
-        if not selected_by_path[normalized_path]:
+        if str(package.path) not in selected_by_path:
             raise RuntimeError(f"package has no target systems selected: {package.path.name}")
 
     _log(log, "开始构建提交载荷。")
@@ -1301,6 +1304,7 @@ def _submit_grouped_release(
             declared_arch=package.pkg_arch,
             pkg_channel=pkg_channel.strip(),
             note="",
+            origin_id=package.origin_id,
         )
         package_records.append(package_record)
         inspected_by_package[package_key] = _package_info_from_metadata(package)
