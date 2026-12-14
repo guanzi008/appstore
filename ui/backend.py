@@ -26,7 +26,7 @@ from appstore.platforms import PlatformMappingError, normalize_package_arch, res
 from appstore.session_state import BrowserSessionState, SessionStateStore
 from appstore.submission import submit_grouped_release, validate_release_group
 from appstore.translation import TranslationConfig, desired_languages_for_regions, translate_listing_texts
-from appstore.update_payload import draft_detail_id, extract_detail_data
+from appstore.update_payload import draft_detail_id, extract_detail_data, origin_pkg_id
 from appstore.upload_batch import _write_reports
 from ui.assets import AssetBundle, preprocess_assets
 from ui.package_meta import PackageGroup
@@ -971,7 +971,7 @@ def _submit_batch_update_plan(
             detail_data,
             app_origin_pkgs=[
                 row for row in (detail_data.get("app_origin_pkgs") or ())
-                if isinstance(row, dict) and str(row.get("id") or "").strip() not in removed_ids
+                if isinstance(row, dict) and origin_pkg_id(row) not in removed_ids
             ],
         )
     note_zh = plan.note_zh.strip() or note.strip()
@@ -1335,6 +1335,7 @@ def _submit_grouped_release(
         targets_by_package=targets_by_package,
         inspected_by_package=inspected_by_package,
         capability_cache=cache,
+        existing_app_detail=existing_app_detail,
     )
 
     uploads_by_package = {}

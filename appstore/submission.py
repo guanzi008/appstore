@@ -21,6 +21,7 @@ from appstore.update_payload import (
     merge_origin_pkgs,
     normalize_website_for_submit,
     normalize_origin_pkg,
+    origin_pkg_id,
 )
 
 
@@ -125,21 +126,20 @@ def _find_existing_origin_pkg(
     for index, origin_pkg in enumerate(origin_pkgs):
         if not isinstance(origin_pkg, dict):
             continue
-        if package.origin_id and str(origin_pkg.get("id", "")).strip() != package.origin_id:
+        if package.origin_id and origin_pkg_id(origin_pkg) != package.origin_id:
             continue
-        normalized = normalize_origin_pkg(origin_pkg)
-        pkg_name = str(normalized.get("pkg_name", "") or "").strip()
-        if pkg_name and pkg_name != package_info.pkg_name:
+        normalized = normalize_origin_pkg(origin_pkg, fallback_pkg_type=expected_type)
+        if normalized["pkg_name"] not in ("", package_info.pkg_name):
             continue
-        if str(normalized.get("pkg_version", "") or "").strip() != package_info.pkg_version:
+        if normalized["pkg_version"] != package_info.pkg_version:
             continue
-        if str(normalized.get("pkgType", "") or "").strip() != str(expected_type):
+        if normalized["pkgType"] != expected_type:
             continue
         if normalize_package_arch(normalized["pkg_arch"]) != normalize_package_arch(package_info.pkg_arch):
             continue
         if package.file_path.parts[:1] == ("online",) and package_info.sha256 and normalized["sha256"] != package_info.sha256:
             continue
-        candidates[index] = origin_pkg
+        candidates[index] = normalized
     if len(candidates) == 1:
         return next(iter(candidates.items()))
     parts = package.file_path.parts
@@ -222,6 +222,8 @@ def validate_release_group(
     targets_by_package: dict[str, tuple[TargetRecord, ...]],
     inspected_by_package: dict[str, PackageInfo],
     capability_cache: CapabilityCache,
+    *,
+    existing_app_detail: dict | None = None,
 ) -> ValidatedRelease:
     families = {package.package_family for package in packages}
     if len(families) != 1:
@@ -229,6 +231,7 @@ def validate_release_group(
     package_family = next(iter(families))
 
     system_lines = _get_system_lines(capability_cache, package_family)
+    origin_pkgs = list(extract_detail_data(existing_app_detail).get("app_origin_pkgs") or ())
     validated_packages: list[ValidatedPackage] = []
     assignments: dict[str, set[tuple[str, bool, str]]] = {}
     for package in packages:
@@ -246,6 +249,8 @@ def validate_release_group(
             raise ValidationError(f"package has no targets: {package.package_key}")
         allowed_lines = system_lines_for_arch(capability_cache, package_family, inspected_arch_code)
         online = package.file_path.parts[:1] == ("online",)
+        if online and existing_app_detail is not None:
+            _find_existing_origin_pkg(origin_pkgs, package=package, package_info=package_info)
         for target in targets:
             _assert_target_supported(package_family, target, capability_cache)
             if not online and target.sup_sys_code not in allowed_lines:
@@ -335,18 +340,14 @@ def build_release_payload(
         if upload_ref is None:
             if existing_app_detail is None:
                 raise ValidationError(f"package upload missing for {package.package_key}")
-            origin_index, existing_origin_pkg = _find_existing_origin_pkg(
+            origin_index, origin_pkg = _find_existing_origin_pkg(
                 existing_origin_pkgs,
                 package=package,
                 package_info=package_info,
             )
-            origin_pkg = normalize_origin_pkg(existing_origin_pkg)
             origin_pkg["pkgChannel"] = origin_pkg.get("pkgChannel") or package.pkg_channel or None
-            origin_pkg["sums"] = existing_origin_pkg.get("sums", 0) or 0
-            origin_pkg["upload_time"] = (
-                str(existing_origin_pkg.get("upload_time", "") or existing_origin_pkg.get("uploadTime", "")).strip()
-                or _upload_time_label()
-            )
+            origin_pkg["sums"] = origin_pkg.get("sums", 0) or 0
+            origin_pkg["upload_time"] = origin_pkg.get("upload_time") or _upload_time_label()
         else:
             origin_pkg = {
                 "pkg_mode": 0,
@@ -380,7 +381,7 @@ def build_release_payload(
         else:
             origin_pkgs.append(origin_pkg)
 
-    package_install_mode = 1 if validated_release.package_family == "deb" else 2
+    package_install_mode, fallback_pkg_type = (1, 11) if validated_release.package_family == "deb" else (2, 22)
     region_codes = _resolve_region_codes(validated_release.release.region)
     region_value = ",".join(str(code) for code in region_codes)
     cpu_clip_codes = getattr(validated_release.release, "cpu_clip_codes", None)
@@ -391,6 +392,7 @@ def build_release_payload(
             {"app_origin_pkgs": existing_origin_pkgs},
             origin_pkgs,
             system_line_labels=validated_release.system_line_labels,
+            fallback_pkg_type=fallback_pkg_type,
         )
         release_note = validated_release.release.note
         package_notes = None

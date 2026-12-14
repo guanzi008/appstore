@@ -51,7 +51,16 @@ from appstore.appstore_client import can_withdraw_app_review, package_family_fro
 from appstore.capabilities import system_lines_for_arch
 from appstore.platforms import ARCHITECTURES, normalize_package_arch, system_line_scope
 from appstore.translation import LANGUAGE_LABELS
-from appstore.update_payload import DRAFT_STATUS, draft_detail_id, extract_detail_data, origin_pkg_arch
+from appstore.update_payload import (
+    DRAFT_STATUS,
+    draft_detail_id,
+    extract_detail_data,
+    normalize_origin_pkg,
+    origin_pkg_arch,
+    origin_pkg_id,
+    origin_pkg_system_codes,
+    origin_pkg_value as _origin_pkg_value,
+)
 from ui.package_meta import PackageGroup, PackageMetadata, analyze_package_group, extract_archive_icon, extract_deb_icon
 from ui.preferences import PreferenceStore, UIPreferences, normalize_default_target_ranges
 from appstore.session_state import SessionStateStore
@@ -417,17 +426,6 @@ def _arch_label_from_codes(capability_cache, arch_codes: tuple[str, ...]) -> str
     return ",".join(labels)
 
 
-def _origin_pkg_value(origin_pkg: dict, *keys: str) -> str:
-    for key in keys:
-        value = origin_pkg.get(key)
-        if value is None:
-            continue
-        normalized = str(value).strip()
-        if normalized:
-            return normalized
-    return ""
-
-
 def _display_arch_from_origin_pkg(capability_cache, origin_pkg: dict) -> tuple[str, str]:
     raw_code, raw_label = origin_pkg_arch(origin_pkg)
     label = ""
@@ -460,11 +458,9 @@ def _display_arch_from_origin_pkg(capability_cache, origin_pkg: dict) -> tuple[s
     return raw_code, label
 
 
-def _online_package_key(match: StoreAppMatch, origin_pkg: dict, index: int, arch_label: str) -> str:
+def _online_package_key(match: StoreAppMatch, pkg_name: str, version: str, index: int, arch_label: str) -> str:
     app_key = match.app_id or match.detail_id or match.pkg_name or "app"
-    pkg_name = _origin_pkg_value(origin_pkg, "pkg_name", "packageName") or match.pkg_name or "package"
-    version = _origin_pkg_value(origin_pkg, "pkg_version", "pkgVersion") or "unknown"
-    return f"online://{app_key}/{index}/{pkg_name}/{version}/{arch_label or 'arch'}"
+    return f"online://{app_key}/{index}/{pkg_name or 'package'}/{version or 'unknown'}/{arch_label or 'arch'}"
 
 
 def _status_text_from_origin_pkg(origin_pkg: dict) -> str:
@@ -547,15 +543,16 @@ def _online_packages_from_detail(
     for index, item in enumerate(origin_pkgs):
         if not isinstance(item, dict):
             continue
+        normalized = normalize_origin_pkg(item)
         arch_code, arch_label = _display_arch_from_origin_pkg(capability_cache, item)
-        pkg_name = _origin_pkg_value(item, "pkg_name", "packageName") or match.pkg_name
-        version = _origin_pkg_value(item, "pkg_version", "pkgVersion")
+        pkg_name = normalized["pkg_name"] or match.pkg_name
+        version = normalized["pkg_version"]
         file_name = " ".join(part for part in (pkg_name, version) if part).strip() or "线上包"
         packages.append(
             {
-                "path": _online_package_key(match, item, index, arch_label),
-                "origin_id": _origin_pkg_value(item, "id"),
-                "sha256": _origin_pkg_value(item, "sha256"),
+                "path": _online_package_key(match, pkg_name, version, index, arch_label),
+                "origin_id": origin_pkg_id(item),
+                "sha256": normalized["sha256"],
                 "online": True,
                 "file_name": file_name,
                 "pkg_name": pkg_name,
@@ -652,7 +649,9 @@ def _online_targets_from_detail(
                     package_label=str(package.get("file_name", "") or package_label).strip(),
                     arch_label=str(package.get("arch", "")).strip(),
                     arch_code=str(package.get("arch_code", "")).strip(),
-                    selected_system_codes=_code_items(_origin_pkg_selection(origin_pkg, fit_info, "system_platform", "supSys")),
+                    selected_system_codes=tuple(origin_pkg_system_codes(origin_pkg)) or _code_items(
+                        _origin_pkg_selection(origin_pkg, fit_info, "system_platform", "supSys")
+                    ),
                     selected_baselines=_origin_pkg_selection(origin_pkg, fit_info, "baseline", "supBlineVer"),
                     selected_unsupported_baselines=_origin_pkg_selection(origin_pkg, fit_info, "unsupportBaseline", "unsupportBlineVers"),
                 )
@@ -685,13 +684,6 @@ def _online_group_from_detail(match: StoreAppMatch, existing_app_detail: dict, d
     if not arch_codes:
         arch_codes = _dedupe([origin_pkg_arch(pkg)[0] for pkg in origin_pkgs if isinstance(pkg, dict)])
     arch_label = _arch_label_from_codes(capability_cache, arch_codes)
-    version_values = _dedupe(
-        [
-            str(pkg.get("pkg_version", "")).strip()
-            for pkg in origin_pkgs
-            if isinstance(pkg, dict) and str(pkg.get("pkg_version", "")).strip()
-        ]
-    )
     cpu_codes = _dedupe(_code_items(fit_info.get("cpu_clip")))
     motherboard_codes = _dedupe(_code_items(fit_info.get("motherboard")))
     app_name = str(defaults.get("app_name_zh", "") or match.app_name or match.pkg_name).strip()
@@ -706,6 +698,7 @@ def _online_group_from_detail(match: StoreAppMatch, existing_app_detail: dict, d
         capability_cache=capability_cache,
         icon_path=icon_path,
     )
+    version_values = _dedupe([package["version"] for package in packages])
     if packages:
         arch_values = list(_dedupe([str(package.get("arch", "")).strip() for package in packages]))
         arch_label = ",".join(arch_values)
@@ -937,7 +930,7 @@ def build_revision_update_group(
     app_id = str(basic.get("app_id") or data.get("app_id") or "").strip()
     package_names = _dedupe_json_strings([
         basic.get("pkg_name"), data.get("pkg_name"),
-        *(_origin_pkg_value(package, "pkg_name", "packageName") for package in data.get("app_origin_pkgs") or ()
+        *(_origin_pkg_value(package, "pkg_name", "pkgName", "packageName") for package in data.get("app_origin_pkgs") or ()
           if isinstance(package, dict)),
     ])
     if not app_id or not package_names:

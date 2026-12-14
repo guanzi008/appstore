@@ -10,6 +10,7 @@ from appstore.translation import LANGUAGE_LABELS
 DRAFT_STATUS = "-99"
 
 _ORIGIN_PKG_ROW_ID_KEYS = (
+    "id",
     "app_origin_pkg_id",
     "appOriginPkgId",
     "origin_pkg_id",
@@ -18,7 +19,6 @@ _ORIGIN_PKG_ROW_ID_KEYS = (
     "packageId",
     "pkg_id",
     "pkgId",
-    "id",
 )
 
 _PRESERVED_ORIGIN_PKG_KEYS = (
@@ -31,11 +31,28 @@ _PRESERVED_ORIGIN_PKG_KEYS = (
     "upload_time",
 )
 
+_ORIGIN_PKG_TYPES = {
+    "11": 11, "11.0": 11, "deb": 11, "debian": 11,
+    "22": 22, "22.0": 22, "linglong": 22, "玲珑": 22, "uab": 22, "layer": 22,
+}
+
 
 def _text(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip()
+
+
+def origin_pkg_value(origin_pkg: dict, *keys: str) -> str:
+    for key in keys:
+        value = _text(origin_pkg.get(key))
+        if value:
+            return value
+    return ""
+
+
+def origin_pkg_id(origin_pkg: dict) -> str:
+    return origin_pkg_value(origin_pkg, *_ORIGIN_PKG_ROW_ID_KEYS)
 
 
 def normalize_website_for_submit(value: Any) -> str:
@@ -408,21 +425,28 @@ def build_reused_fit_info(
 
 
 def origin_pkg_arch(origin_pkg: dict) -> tuple[str, str]:
-    code = _text(origin_pkg.get("pkg_arch")) or _text(origin_pkg.get("pkgArchCode")) or _text(origin_pkg.get("arch"))
-    label = _text(origin_pkg.get("pkgArch")) or _text(origin_pkg.get("pkg_arch_label"))
+    code = origin_pkg_value(origin_pkg, "pkg_arch", "pkgArchCode", "arch")
+    label = origin_pkg_value(origin_pkg, "pkgArch", "pkg_arch_label")
     arch = ARCHITECTURES.get(normalize_package_arch(code or label))
     if arch is None:
         return code, label
     return arch.code, label or arch.label
 
 
-def normalize_origin_pkg(origin_pkg: dict) -> dict:
+def origin_pkg_system_codes(origin_pkg: dict) -> list[str]:
+    return list(dict.fromkeys(
+        _code_items(origin_pkg.get("supSys"))
+        or _code_items(origin_pkg.get("system_platform"))
+        or _baseline_system_codes(origin_pkg.get("baseline"))
+    ))
+
+
+def normalize_origin_pkg(origin_pkg: dict, *, fallback_pkg_type: int | None = None) -> dict:
     arch_code, arch_label = origin_pkg_arch(origin_pkg)
-    sup_sys_codes = list(_csv_tokens(origin_pkg.get("supSys")))
-    if not sup_sys_codes:
-        sup_sys_codes = _code_items(origin_pkg.get("system_platform"))
-    if not sup_sys_codes:
-        sup_sys_codes = _baseline_system_codes(origin_pkg.get("baseline"))
+    raw_type = origin_pkg_value(origin_pkg, "pkgType", "pkg_type", "package_type")
+    pkg_format = origin_pkg_value(origin_pkg, "package_format", "pkg_format", "format")
+    canonical_type = _ORIGIN_PKG_TYPES.get(raw_type.lower()) or _ORIGIN_PKG_TYPES.get(pkg_format.lower())
+    sup_sys_codes = origin_pkg_system_codes(origin_pkg)
     baseline_ids = list(_csv_tokens(origin_pkg.get("supBlineVer")))
     if not baseline_ids:
         baseline_ids = _id_items(origin_pkg.get("baseline"))
@@ -437,16 +461,16 @@ def normalize_origin_pkg(origin_pkg: dict) -> dict:
     )
 
     normalized = {
-        "pkg_name": _text(origin_pkg.get("pkg_name")),
-        "pkg_version": _text(origin_pkg.get("pkg_version")),
+        "pkg_name": origin_pkg_value(origin_pkg, "pkg_name", "pkgName", "packageName"),
+        "pkg_version": origin_pkg_value(origin_pkg, "pkg_version", "pkgVersion"),
         "pkg_arch": arch_code,
         "pkgArch": arch_label,
-        "pkgType": origin_pkg.get("pkgType"),
+        "pkgType": canonical_type or (fallback_pkg_type if raw_type in ("", "0") else raw_type),
         "pkg_mode": origin_pkg.get("pkg_mode", 0) or 0,
         "pkgChannel": origin_pkg.get("pkgChannel"),
-        "pkg_size": origin_pkg.get("pkg_size", 0) or 0,
+        "pkg_size": origin_pkg.get("pkg_size", origin_pkg.get("pkgSize", 0)) or 0,
         "sha256": _text(origin_pkg.get("sha256")),
-        "file_save_key": _text(origin_pkg.get("file_save_key")),
+        "file_save_key": origin_pkg_value(origin_pkg, "file_save_key", "fileSaveKey"),
         "progressPercent": origin_pkg.get("progressPercent", 100) or 100,
         "index": origin_pkg.get("index"),
         "system_platform": sup_sys_codes,
@@ -460,6 +484,10 @@ def normalize_origin_pkg(origin_pkg: dict) -> dict:
     for key in _PRESERVED_ORIGIN_PKG_KEYS:
         if key in origin_pkg and origin_pkg[key] not in (None, ""):
             normalized[key] = origin_pkg[key]
+    if "pkgFrom" in origin_pkg:
+        normalized["pkgFrom"] = origin_pkg["pkgFrom"]
+    if upload_time := origin_pkg_value(origin_pkg, "upload_time", "uploadTime"):
+        normalized["upload_time"] = upload_time
     return normalized
 
 
@@ -510,11 +538,12 @@ def merge_origin_pkgs(
     new_origin_pkgs: list[dict],
     *,
     system_line_labels: dict[str, str] | None = None,
+    fallback_pkg_type: int | None = None,
 ) -> list[dict]:
     detail_data = extract_detail_data(existing_app_detail)
     labels = system_line_labels or {}
     merged = [
-        normalize_origin_pkg(origin_pkg)
+        normalize_origin_pkg(origin_pkg, fallback_pkg_type=fallback_pkg_type)
         for origin_pkg in (detail_data.get("app_origin_pkgs") or ())
         if isinstance(origin_pkg, dict)
     ]

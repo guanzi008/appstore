@@ -375,6 +375,28 @@ class GroupedSubmissionTests(unittest.TestCase):
             [("old-b", "old-b-file", ["11"]), ("old-a", "old-a-file", ["21"])],
         )
 
+    def test_layer_update_subtracts_overlap_from_a_legacy_uab_row(self) -> None:
+        path = Path("/tmp/demo_2.0_loong64.layer")
+        package = PackageRecord(20, "demo", "stable", "layer", "linglong", "layer", path, declared_arch="loong64")
+        inspected = {"layer": PackageInfo("demo", "2.0", "loong64", 20, "new-hash", path,
+                                          package_family="linglong", package_format="layer")}
+        targets = {"layer": (TargetRecord(30, "demo", "stable", "layer", "21", baseline_id="2500"),)}
+        validated = validate_release_group(_app(), _release(), (package,), targets, inspected, _cache())
+        existing_detail = {"app_basic_info": {"pkgInstallMode": 2}, "app_origin_pkgs": [{
+            "id": "old-uab", "packageName": "demo", "pkgVersion": "1.0", "pkgArch": "loong",
+            "pkg_type": "22", "fileSaveKey": "old-file", "system_platform": [{"code": 11}, {"code": 21}],
+            "baseline": [{"system_platform": 11, "id": "2300"}, {"system_platform": 21, "id": "2500"}],
+        }]}
+        payload = build_release_payload(
+            validated, {"layer": UploadedFileRef("temppkg", "new-file", 20, "new-hash")}, None, "42", existing_detail,
+        )
+        old, new = payload["app_info"]["app_origin_pkgs"]
+        self.assertEqual((old["pkgType"], old["file_save_key"], old["pkg_version"], old["supSys"]),
+                         (22, "old-file", "1.0", "11"))
+        self.assertEqual(old["baseline"], [{"system_platform": 11, "id": "2300"}])
+        self.assertEqual((new["pkgType"], new["file_save_key"], new["pkg_version"], new["supSys"]),
+                         (22, "new-file", "2.0", "21"))
+
     def test_updating_each_loong_architecture_preserves_the_other_package(self) -> None:
         architectures = (
             ("loongarch64", "5", "11", "2300"),

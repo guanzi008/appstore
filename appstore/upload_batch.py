@@ -468,11 +468,6 @@ def _build_direct_release(
     )
 
 
-def _origin_pkg_arch_matches_existing(origin_pkg: dict, package_info: DebPackageInfo) -> bool:
-    raw_arch = origin_pkg.get("pkg_arch") or origin_pkg.get("pkgArch") or ""
-    return normalize_package_arch(str(raw_arch)) == normalize_package_arch(package_info.pkg_arch)
-
-
 def _select_existing_pkg_for_direct_update(
     existing_app_detail: dict,
     package_record: PackageRecord,
@@ -484,20 +479,19 @@ def _select_existing_pkg_for_direct_update(
     for index, existing_pkg in enumerate(detail_packages):
         if not isinstance(existing_pkg, dict):
             continue
-        normalized = normalize_origin_pkg(existing_pkg)
-        pkg_name = str(normalized.get("pkg_name", "") or "").strip()
-        if pkg_name and pkg_name != package_info.pkg_name:
+        normalized = normalize_origin_pkg(existing_pkg, fallback_pkg_type=expected_type)
+        if normalized["pkg_name"] not in ("", package_info.pkg_name):
             continue
-        if str(normalized.get("pkgType", "") or "").strip() != str(expected_type):
+        if normalized["pkgType"] != expected_type:
             continue
-        if not _origin_pkg_arch_matches_existing(normalized, package_info):
+        if normalize_package_arch(normalized["pkg_arch"]) != normalize_package_arch(package_info.pkg_arch):
             continue
         candidates.append(
             (
                 len(normalized.get("system_platform") or ()),
                 len(normalized.get("baseline") or ()),
                 -index,
-                existing_pkg,
+                normalized,
             )
         )
     if not candidates:

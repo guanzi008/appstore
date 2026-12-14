@@ -598,6 +598,76 @@ class MCPServerTests(unittest.TestCase):
         client.upload_file_bytes.assert_not_called()
         client.update_draft.assert_not_called()
 
+    def test_published_layer_update_replaces_three_legacy_online_rows(self) -> None:
+        cache = CapabilityCache(
+            generated_at="2026-12-14T00:00:00+08:00", deb_system_lines={},
+            linglong_system_lines={"21": SystemLine("21", "communityV25", "linglong")},
+            baseline_options={"linglong:21": (BaselineOption("21", "2500", "25.0.0"),)},
+        )
+        package_name = "com.seafile-gui"
+        revision = {
+            "app_basic_info": {"id": "revision-a", "app_id": "app-a", "status": 101,
+                               "pkgInstallMode": 2, "category_id": 1, "region": "1"},
+            "app_lan_infos": [{"lan": "zh_CN", "name": "测试应用"}],
+            "app_origin_pkgs": [
+                {"id": "arm-row", "pkg_arch": "3", "pkgType": None},
+                {"id": "x86-row", "pkgArch": "x86_64", "pkg_type": "22"},
+                {"id": "loong-row", "pkg_arch": "6", "pkgType": "uab"},
+            ],
+        }
+        for row in revision["app_origin_pkgs"]:
+            row.update(packageName=package_name, pkgVersion="9.0.22.0", fileSaveKey=row["id"],
+                       supSys="21", supBlineVer="2500")
+        revision["app_origin_pkgs"][0]["system_platform"] = []
+        client = Mock()
+        reordered = {**revision, "app_origin_pkgs": list(reversed(revision["app_origin_pkgs"]))}
+        client.get_app_detail.side_effect = [revision, revision, reordered]
+        client.upload_file_bytes.side_effect = lambda filename, data, upload_type: UploadedFileRef(
+            upload_type, filename, len(data), "new-hash",
+        )
+        client.submit_payload.return_value = {"datas": {"app_id": "app-a"}}
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("appstore.mcp_server._store_login", return_value=LoginContext(client, "fixture", None, "cached", False)),
+            patch("ui.backend.load_or_sync_capabilities", return_value=cache),
+            patch("ui.cpp_bridge._extract_initial_icon", return_value=None),
+            patch("ui.cpp_bridge._extract_package_icon", return_value=None),
+        ):
+            packages = []
+            for arch in ("x86_64", "arm64", "loong64"):
+                path = Path(directory) / f"{package_name}_9.0.22.1_{arch}_binary.layer"
+                _write_native_layer(path, {"kind": "app", "id": package_name, "version": "9.0.22.1", "arch": [arch]})
+                packages.append(str(path))
+            request = {"detail_id": "revision-a", "packages": packages}
+            preview = mcp_server._tool_prepare_app_update(request)["structuredContent"]
+            self.assertEqual(len(preview["packages"]), 6)
+            self.assertEqual(preview["packages_without_targets"], [])
+            request.update(operation="submit_update", output_dir=directory)
+            result = mcp_server._tool_submit_app_update(request)["structuredContent"]
+            self.assertEqual(result["exit_code"], 0, result["report"])
+            self.assertEqual(client.upload_file_bytes.call_count, 3)
+            client.submit_payload.assert_called_once()
+            payload, = client.submit_payload.call_args.args
+
+            changed = {**revision, "app_origin_pkgs": [
+                {**revision["app_origin_pkgs"][0], "id": "different-arm-row"}, *revision["app_origin_pkgs"][1:],
+            ]}
+            client.get_app_detail.side_effect = [revision, changed]
+            client.upload_file_bytes.reset_mock()
+            client.submit_payload.reset_mock()
+            stale_result = mcp_server._tool_submit_app_update(request)["structuredContent"]
+            self.assertEqual(stale_result["exit_code"], 1)
+            self.assertIn("无法定位线上安装包", stale_result["report"][0]["message"])
+            client.upload_file_bytes.assert_not_called()
+            client.submit_payload.assert_not_called()
+
+        rows = payload["app_info"]["app_origin_pkgs"]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({row["pkg_arch"]: row["id"] for row in rows}, {"3": "arm-row", "4": "x86-row", "6": "loong-row"})
+        self.assertTrue(all(row["pkgType"] == 22 and row["pkg_version"] == "9.0.22.1" for row in rows))
+        self.assertTrue(all(row["baseline"] == [{"system_platform": 21, "id": "2500"}] for row in rows))
+
     def test_delete_draft_tool_checks_the_current_revision_state(self) -> None:
         session = Mock()
         client = AppStoreClient(session)

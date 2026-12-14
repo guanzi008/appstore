@@ -362,7 +362,7 @@ def build_submit_payload(
 
     if existing_app_detail is not None:
         overrides = existing_app_overrides or {}
-        origin_pkgs = merge_origin_pkgs(existing_app_detail, [origin_pkg])
+        origin_pkgs = merge_origin_pkgs(existing_app_detail, [origin_pkg], fallback_pkg_type=platform.pkg_type)
         app_info = {
             "app_lan_infos": build_reused_lan_infos(
                 existing_app_detail,
