@@ -7,7 +7,7 @@ from urllib.parse import quote
 import requests
 
 from appstore.models import AppRecord, DebPackageInfo, ReleaseRecord, UploadedFileRef
-from appstore.platforms import resolve_store_arch, resolve_store_platform
+from appstore.platforms import resolve_store_arch, resolve_store_platform, store_package_kind
 from appstore.store_login import BASE, ORIGIN, AuthenticationError, login_store_cookies
 from appstore.update_payload import (
     baseline_id_objects,
@@ -60,28 +60,24 @@ def package_family_from_install_mode(value: object) -> str:
 
 def _package_family_from_text(value: object) -> str:
     text = str(value or "").strip().lower()
-    if not text:
-        return ""
-    if text in {"linglong", "玲珑", "uab", "layer"} or "玲珑" in text or "linglong" in text:
+    if kind := store_package_kind(text):
+        return kind[0]
+    if "玲珑" in text or "linglong" in text:
         return "linglong"
-    if text == "22":
-        return "linglong"
-    if text in {"deb", "debian", "11"} or "deb" in text:
+    if "deb" in text:
         return "deb"
     return ""
 
 
 def _package_format_from_text(value: object) -> str:
     text = str(value or "").strip().lower()
-    if not text:
-        return ""
-    if text in {"deb", "uab", "layer"}:
-        return text
-    if text == "11" or "deb" in text:
+    if kind := store_package_kind(text):
+        return kind[1]
+    if "deb" in text:
         return "deb"
     if "layer" in text:
         return "layer"
-    if text == "22" or "uab" in text or "玲珑" in text or "linglong" in text:
+    if "uab" in text or "玲珑" in text or "linglong" in text:
         return "uab"
     return ""
 

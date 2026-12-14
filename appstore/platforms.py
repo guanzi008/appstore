@@ -27,6 +27,22 @@ SYSTEM_PLATFORMS = {
     "deepin_23": StorePlatform("Deepin_23", 11, 11, " 社区版V23", "11"),
 }
 
+PKG_TYPE_MAP = {
+    ("deb", "deb"): 11,
+    ("linglong", "layer"): 21,
+    ("linglong", "uab"): 22,
+}
+_PACKAGE_KINDS_BY_TYPE = {str(code): kind for kind, code in PKG_TYPE_MAP.items()}
+_PACKAGE_KINDS_BY_FORMAT = {kind[1]: kind for kind in PKG_TYPE_MAP}
+
+
+def store_package_kind(value: object) -> tuple[str, str] | None:
+    text = str(value or "").strip().lower().removesuffix(".0")
+    if text == "debian":
+        text = "deb"
+    return _PACKAGE_KINDS_BY_TYPE.get(text) or _PACKAGE_KINDS_BY_FORMAT.get(text)
+
+
 ARCHITECTURES = {
     "all": StoreArch("all", "0", "全架构"),
     "amd64": StoreArch("amd64", "4", "X86"),

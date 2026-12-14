@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from appstore.models import UploadedFileRef
-from appstore.platforms import ARCHITECTURES, normalize_package_arch, system_line_scope
+from appstore.platforms import ARCHITECTURES, PKG_TYPE_MAP, normalize_package_arch, store_package_kind, system_line_scope
 from appstore.translation import LANGUAGE_LABELS
 
 
@@ -30,12 +30,6 @@ _PRESERVED_ORIGIN_PKG_KEYS = (
     "sums",
     "upload_time",
 )
-
-_ORIGIN_PKG_TYPES = {
-    "11": 11, "11.0": 11, "deb": 11, "debian": 11,
-    "22": 22, "22.0": 22, "linglong": 22, "玲珑": 22, "uab": 22, "layer": 22,
-}
-
 
 def _text(value: Any) -> str:
     if value is None:
@@ -445,7 +439,10 @@ def normalize_origin_pkg(origin_pkg: dict, *, fallback_pkg_type: int | None = No
     arch_code, arch_label = origin_pkg_arch(origin_pkg)
     raw_type = origin_pkg_value(origin_pkg, "pkgType", "pkg_type", "package_type")
     pkg_format = origin_pkg_value(origin_pkg, "package_format", "pkg_format", "format")
-    canonical_type = _ORIGIN_PKG_TYPES.get(raw_type.lower()) or _ORIGIN_PKG_TYPES.get(pkg_format.lower())
+    kind = store_package_kind(raw_type) or store_package_kind(pkg_format)
+    if kind is None and raw_type.lower() in ("linglong", "玲珑"):
+        kind = store_package_kind(fallback_pkg_type or "uab")
+    pkg_type = PKG_TYPE_MAP[kind] if kind else (fallback_pkg_type if raw_type in ("", "0") else raw_type)
     sup_sys_codes = origin_pkg_system_codes(origin_pkg)
     baseline_ids = list(_csv_tokens(origin_pkg.get("supBlineVer")))
     if not baseline_ids:
@@ -465,7 +462,7 @@ def normalize_origin_pkg(origin_pkg: dict, *, fallback_pkg_type: int | None = No
         "pkg_version": origin_pkg_value(origin_pkg, "pkg_version", "pkgVersion"),
         "pkg_arch": arch_code,
         "pkgArch": arch_label,
-        "pkgType": canonical_type or (fallback_pkg_type if raw_type in ("", "0") else raw_type),
+        "pkgType": pkg_type,
         "pkg_mode": origin_pkg.get("pkg_mode", 0) or 0,
         "pkgChannel": origin_pkg.get("pkgChannel"),
         "pkg_size": origin_pkg.get("pkg_size", origin_pkg.get("pkgSize", 0)) or 0,
@@ -492,10 +489,11 @@ def normalize_origin_pkg(origin_pkg: dict, *, fallback_pkg_type: int | None = No
 
 
 def _origin_pkg_package_identity(origin_pkg: dict) -> tuple[str, str, str]:
+    kind = store_package_kind(origin_pkg.get("pkgType"))
     return (
         _text(origin_pkg.get("pkg_name")),
         _text(origin_pkg.get("pkg_arch")),
-        _text(origin_pkg.get("pkgType")),
+        kind[0] if kind else "",
     )
 
 
@@ -549,14 +547,13 @@ def merge_origin_pkgs(
     ]
     for origin_pkg in new_origin_pkgs:
         normalized = normalize_origin_pkg(origin_pkg)
-        name, arch, pkg_type = _origin_pkg_package_identity(normalized)
-        family = "deb" if pkg_type == "11" else "linglong"
+        name, arch, family = _origin_pkg_package_identity(normalized)
         replacement_scopes = {system_line_scope(family, code) for code in normalized["system_platform"]}
         next_merged: list[dict] = []
         replacement_index = None
         for existing in merged:
-            old_name, old_arch, old_type = _origin_pkg_package_identity(existing)
-            if old_type != pkg_type or old_name not in ("", name):
+            old_name, old_arch, old_family = _origin_pkg_package_identity(existing)
+            if old_family != family or old_name not in ("", name):
                 next_merged.append(existing)
                 continue
             overlapping_codes = {

@@ -30,8 +30,8 @@ from appstore.deb import read_deb_package_info
 from appstore.manifest import load_manifest
 from appstore.models import AppRecord, DebPackageInfo, LoadedManifest, PackageRecord, ReleaseRecord, RowResult, TargetRecord, UploadedFileRef
 from appstore.platform_policy import decide_execution_mode
-from appstore.platforms import PlatformMappingError, normalize_package_arch, resolve_store_arch
-from appstore.submission import PKG_TYPE_MAP, submit_grouped_release, validate_release_group
+from appstore.platforms import PKG_TYPE_MAP, PlatformMappingError, normalize_package_arch, resolve_store_arch, store_package_kind
+from appstore.submission import submit_grouped_release, validate_release_group
 from appstore.update_payload import draft_detail_id, normalize_origin_pkg
 
 
@@ -482,7 +482,8 @@ def _select_existing_pkg_for_direct_update(
         normalized = normalize_origin_pkg(existing_pkg, fallback_pkg_type=expected_type)
         if normalized["pkg_name"] not in ("", package_info.pkg_name):
             continue
-        if normalized["pkgType"] != expected_type:
+        kind = store_package_kind(normalized["pkgType"])
+        if kind is None or kind[0] != package_record.package_family:
             continue
         if normalize_package_arch(normalized["pkg_arch"]) != normalize_package_arch(package_info.pkg_arch):
             continue

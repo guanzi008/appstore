@@ -599,10 +599,14 @@ class MCPServerTests(unittest.TestCase):
         client.update_draft.assert_not_called()
 
     def test_published_layer_update_replaces_three_legacy_online_rows(self) -> None:
+        system_lines = {
+            "11": "communityV23", "22": "professionalV25", "2": "professionalV20",
+            "21": "communityV25", "26": "educationV25",
+        }
         cache = CapabilityCache(
             generated_at="2026-12-14T00:00:00+08:00", deb_system_lines={},
-            linglong_system_lines={"21": SystemLine("21", "communityV25", "linglong")},
-            baseline_options={"linglong:21": (BaselineOption("21", "2500", "25.0.0"),)},
+            linglong_system_lines={code: SystemLine(code, name, "linglong") for code, name in system_lines.items()},
+            baseline_options={"linglong:2": (BaselineOption("2", "128", "1075"),)},
         )
         package_name = "com.seafile-gui"
         revision = {
@@ -610,18 +614,21 @@ class MCPServerTests(unittest.TestCase):
                                "pkgInstallMode": 2, "category_id": 1, "region": "1"},
             "app_lan_infos": [{"lan": "zh_CN", "name": "测试应用"}],
             "app_origin_pkgs": [
-                {"id": "arm-row", "pkg_arch": "3", "pkgType": None},
-                {"id": "x86-row", "pkgArch": "x86_64", "pkg_type": "22"},
-                {"id": "loong-row", "pkg_arch": "6", "pkgType": "uab"},
+                {"id": "arm-row", "pkg_arch": "3", "pkgType": 21},
+                {"id": "x86-row", "pkgArch": "x86_64", "pkg_type": "21"},
+                {"id": "loong-row", "pkg_arch": "6", "pkgType": 21},
             ],
         }
         for row in revision["app_origin_pkgs"]:
+            codes = list(system_lines)
+            if row["id"] == "loong-row":
+                codes.remove("2")
             row.update(packageName=package_name, pkgVersion="9.0.22.0", fileSaveKey=row["id"],
-                       supSys="21", supBlineVer="2500")
+                       supSys=",".join(codes), supBlineVer="128" if "2" in codes else "")
         revision["app_origin_pkgs"][0]["system_platform"] = []
         client = Mock()
         reordered = {**revision, "app_origin_pkgs": list(reversed(revision["app_origin_pkgs"]))}
-        client.get_app_detail.side_effect = [revision, revision, reordered]
+        client.get_app_detail.side_effect = [revision]
         client.upload_file_bytes.side_effect = lambda filename, data, upload_type: UploadedFileRef(
             upload_type, filename, len(data), "new-hash",
         )
@@ -642,31 +649,43 @@ class MCPServerTests(unittest.TestCase):
             request = {"detail_id": "revision-a", "packages": packages}
             preview = mcp_server._tool_prepare_app_update(request)["structuredContent"]
             self.assertEqual(len(preview["packages"]), 6)
+            self.assertEqual({package["format"] for package in preview["packages"]}, {"layer"})
             self.assertEqual(preview["packages_without_targets"], [])
             request.update(operation="submit_update", output_dir=directory)
-            result = mcp_server._tool_submit_app_update(request)["structuredContent"]
-            self.assertEqual(result["exit_code"], 0, result["report"])
-            self.assertEqual(client.upload_file_bytes.call_count, 3)
-            client.submit_payload.assert_called_once()
-            payload, = client.submit_payload.call_args.args
-
             changed = {**revision, "app_origin_pkgs": [
-                {**revision["app_origin_pkgs"][0], "id": "different-arm-row"}, *revision["app_origin_pkgs"][1:],
+                {**revision["app_origin_pkgs"][0], "id": "different-arm-row"},
+                *revision["app_origin_pkgs"][1:],
             ]}
+            for detail, arm_id in ((reordered, "arm-row"), (changed, "different-arm-row")):
+                with self.subTest(arm_id=arm_id):
+                    client.get_app_detail.side_effect = [revision, detail]
+                    client.upload_file_bytes.reset_mock()
+                    client.submit_payload.reset_mock()
+                    result = mcp_server._tool_submit_app_update(request)["structuredContent"]
+                    self.assertEqual(result["exit_code"], 0, result["report"])
+                    self.assertEqual(client.upload_file_bytes.call_count, 3)
+                    client.submit_payload.assert_called_once()
+                    payload, = client.submit_payload.call_args.args
+                    rows = payload["app_info"]["app_origin_pkgs"]
+                    self.assertEqual(len(rows), 3)
+                    self.assertEqual({row["pkg_arch"]: row["id"] for row in rows}, {"3": arm_id, "4": "x86-row", "6": "loong-row"})
+                    for row in rows:
+                        self.assertEqual((row["pkgType"], row["pkg_version"]), (21, "9.0.22.1"))
+                        expected_codes = set(system_lines) - ({"2"} if row["pkg_arch"] == "6" else set())
+                        expected_baselines = [{"system_platform": 2, "id": "128"}] if "2" in expected_codes else []
+                        self.assertEqual(set(row["system_platform"]), expected_codes)
+                        self.assertEqual(row["baseline"], expected_baselines)
+
             client.get_app_detail.side_effect = [revision, changed]
             client.upload_file_bytes.reset_mock()
             client.submit_payload.reset_mock()
-            stale_result = mcp_server._tool_submit_app_update(request)["structuredContent"]
+            stale_result = mcp_server._tool_submit_app_update({**request, "targets": [{
+                "package_path": packages[1], "system_line_code": "2", "selected": False,
+            }]})["structuredContent"]
             self.assertEqual(stale_result["exit_code"], 1)
             self.assertIn("无法定位线上安装包", stale_result["report"][0]["message"])
             client.upload_file_bytes.assert_not_called()
             client.submit_payload.assert_not_called()
-
-        rows = payload["app_info"]["app_origin_pkgs"]
-        self.assertEqual(len(rows), 3)
-        self.assertEqual({row["pkg_arch"]: row["id"] for row in rows}, {"3": "arm-row", "4": "x86-row", "6": "loong-row"})
-        self.assertTrue(all(row["pkgType"] == 22 and row["pkg_version"] == "9.0.22.1" for row in rows))
-        self.assertTrue(all(row["baseline"] == [{"system_platform": 21, "id": "2500"}] for row in rows))
 
     def test_delete_draft_tool_checks_the_current_revision_state(self) -> None:
         session = Mock()

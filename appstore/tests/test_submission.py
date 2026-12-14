@@ -395,7 +395,7 @@ class GroupedSubmissionTests(unittest.TestCase):
                          (22, "old-file", "1.0", "11"))
         self.assertEqual(old["baseline"], [{"system_platform": 11, "id": "2300"}])
         self.assertEqual((new["pkgType"], new["file_save_key"], new["pkg_version"], new["supSys"]),
-                         (22, "new-file", "2.0", "21"))
+                         (21, "new-file", "2.0", "21"))
 
     def test_updating_each_loong_architecture_preserves_the_other_package(self) -> None:
         architectures = (

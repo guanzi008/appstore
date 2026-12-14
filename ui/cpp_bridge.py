@@ -49,7 +49,7 @@ from ui.backend import (
 )
 from appstore.appstore_client import can_withdraw_app_review, package_family_from_app_detail, package_format_from_app_detail
 from appstore.capabilities import system_lines_for_arch
-from appstore.platforms import ARCHITECTURES, normalize_package_arch, system_line_scope
+from appstore.platforms import ARCHITECTURES, normalize_package_arch, store_package_kind, system_line_scope
 from appstore.translation import LANGUAGE_LABELS
 from appstore.update_payload import (
     DRAFT_STATUS,
@@ -544,6 +544,7 @@ def _online_packages_from_detail(
         if not isinstance(item, dict):
             continue
         normalized = normalize_origin_pkg(item)
+        kind = store_package_kind(normalized["pkgType"])
         arch_code, arch_label = _display_arch_from_origin_pkg(capability_cache, item)
         pkg_name = normalized["pkg_name"] or match.pkg_name
         version = normalized["pkg_version"]
@@ -560,7 +561,7 @@ def _online_packages_from_detail(
                 "arch": arch_label or arch_code,
                 "arch_code": arch_code,
                 "family": package_family,
-                "format": package_format,
+                "format": kind[1] if kind and kind[0] == package_family else package_format,
                 "status_text": _status_text_from_origin_pkg(item),
                 "size_text": _size_text_from_origin_pkg(item),
                 "system_text": _origin_pkg_value(item, "systemStr", "system_text", "systemPlatform"),

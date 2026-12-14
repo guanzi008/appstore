@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,7 +8,14 @@ from pathlib import Path
 from appstore.appstore_client import AppStoreClient
 from appstore.capabilities import CapabilityCache, system_lines_for_arch
 from appstore.models import AppRecord, PackageInfo, PackageRecord, ReleaseRecord, TargetRecord, UploadedFileRef
-from appstore.platforms import PlatformMappingError, normalize_package_arch, resolve_store_arch, system_line_scope
+from appstore.platforms import (
+    PKG_TYPE_MAP,
+    PlatformMappingError,
+    normalize_package_arch,
+    resolve_store_arch,
+    store_package_kind,
+    system_line_scope,
+)
 from appstore.update_payload import (
     DRAFT_STATUS,
     baseline_ids_from_value,
@@ -27,13 +35,6 @@ from appstore.update_payload import (
 
 class ValidationError(RuntimeError):
     pass
-
-
-PKG_TYPE_MAP = {
-    ("deb", "deb"): 11,
-    ("linglong", "uab"): 22,
-    ("linglong", "layer"): 22,
-}
 
 
 @dataclass(frozen=True)
@@ -120,7 +121,8 @@ def _find_existing_origin_pkg(
     *,
     package: PackageRecord,
     package_info: PackageInfo,
-) -> tuple[int, dict]:
+    allow_missing: bool = False,
+) -> tuple[int, dict] | None:
     expected_type = PKG_TYPE_MAP[(package.package_family, package.package_format)]
     candidates: dict[int, dict] = {}
     for index, origin_pkg in enumerate(origin_pkgs):
@@ -133,7 +135,8 @@ def _find_existing_origin_pkg(
             continue
         if normalized["pkg_version"] != package_info.pkg_version:
             continue
-        if normalized["pkgType"] != expected_type:
+        kind = store_package_kind(normalized["pkgType"])
+        if kind is None or kind[0] != package.package_family:
             continue
         if normalize_package_arch(normalized["pkg_arch"]) != normalize_package_arch(package_info.pkg_arch):
             continue
@@ -147,10 +150,28 @@ def _find_existing_origin_pkg(
         index = int(parts[2])
         if index in candidates:
             return index, candidates[index]
+    if allow_missing:
+        return None
     raise ValidationError(
         f"无法定位线上安装包 {package_info.pkg_name} {package_info.pkg_version} "
         f"（{package_info.pkg_arch}），请重新打开应用后重试。"
     )
+
+
+def _fully_replaced_online_keys(
+    packages: Sequence[ValidatedPackage], package_family: str, *, uploaded_keys: Collection[str] | None = None,
+) -> set[str]:
+    new_scopes: set[tuple[str, str]] = set()
+    online_scopes: dict[str, set[tuple[str, str]]] = {}
+    for item in packages:
+        key = item.package.package_key
+        arch = normalize_package_arch(item.package_info.pkg_arch)
+        scopes = {(arch, system_line_scope(package_family, target.sup_sys_code)) for target in item.targets}
+        if item.package.file_path.parts[:1] == ("online",):
+            online_scopes[key] = scopes
+        elif uploaded_keys is None or key in uploaded_keys:
+            new_scopes.update(scopes)
+    return {key for key, scopes in online_scopes.items() if scopes and scopes <= new_scopes}
 
 
 def _fit_values_from_origin_pkgs(origin_pkgs: list[dict]) -> tuple[list[str], list[str], list[str], list[str]]:
@@ -231,7 +252,6 @@ def validate_release_group(
     package_family = next(iter(families))
 
     system_lines = _get_system_lines(capability_cache, package_family)
-    origin_pkgs = list(extract_detail_data(existing_app_detail).get("app_origin_pkgs") or ())
     validated_packages: list[ValidatedPackage] = []
     assignments: dict[str, set[tuple[str, bool, str]]] = {}
     for package in packages:
@@ -249,8 +269,6 @@ def validate_release_group(
             raise ValidationError(f"package has no targets: {package.package_key}")
         allowed_lines = system_lines_for_arch(capability_cache, package_family, inspected_arch_code)
         online = package.file_path.parts[:1] == ("online",)
-        if online and existing_app_detail is not None:
-            _find_existing_origin_pkg(origin_pkgs, package=package, package_info=package_info)
         for target in targets:
             _assert_target_supported(package_family, target, capability_cache)
             if not online and target.sup_sys_code not in allowed_lines:
@@ -270,6 +288,13 @@ def validate_release_group(
         validated_packages.append(
             ValidatedPackage(package=package, package_info=package_info, targets=targets)
         )
+
+    if existing_app_detail is not None:
+        origin_pkgs = list(extract_detail_data(existing_app_detail).get("app_origin_pkgs") or ())
+        replaced_keys = _fully_replaced_online_keys(validated_packages, package_family)
+        for item in validated_packages:
+            if item.package.file_path.parts[:1] == ("online",) and item.package.package_key not in replaced_keys:
+                _find_existing_origin_pkg(origin_pkgs, package=item.package, package_info=item.package_info)
 
     return ValidatedRelease(
         app=app,
@@ -303,9 +328,41 @@ def build_release_payload(
     origin_pkgs: list[dict] = []
     detail_data = extract_detail_data(existing_app_detail)
     existing_origin_pkgs = list(detail_data.get("app_origin_pkgs") or ())
+    replaced_keys = _fully_replaced_online_keys(
+        validated_release.packages, validated_release.package_family, uploaded_keys=uploads_by_package.keys(),
+    )
     for index, validated_package in enumerate(validated_release.packages):
         package = validated_package.package
         package_info = validated_package.package_info
+        upload_ref = uploads_by_package.get(package.package_key)
+        if upload_ref is None:
+            if existing_app_detail is None:
+                raise ValidationError(f"package upload missing for {package.package_key}")
+            match = _find_existing_origin_pkg(
+                existing_origin_pkgs,
+                package=package,
+                package_info=package_info,
+                allow_missing=package.package_key in replaced_keys,
+            )
+            if match is None:
+                # All selected scopes have a replacement. Merge against the current store rows below.
+                continue
+            origin_index, origin_pkg = match
+            origin_pkg["pkgChannel"] = origin_pkg.get("pkgChannel") or package.pkg_channel or None
+            origin_pkg["sums"] = origin_pkg.get("sums", 0) or 0
+            origin_pkg["upload_time"] = origin_pkg.get("upload_time") or _upload_time_label()
+        else:
+            origin_pkg = {
+                "pkgType": PKG_TYPE_MAP[(package.package_family, package.package_format)],
+                "pkg_mode": 0,
+                "pkgChannel": package.pkg_channel or None,
+                "sums": 0,
+                "pkg_size": package_info.pkg_size,
+                "sha256": package_info.sha256,
+                "file_save_key": upload_ref.file_save_key,
+                "progressPercent": 100,
+                "upload_time": _upload_time_label(),
+            }
         sup_sys_codes = [target.sup_sys_code for target in validated_package.targets]
         baseline_ids: list[str] = []
         baseline_entries: list[dict] = []
@@ -336,36 +393,12 @@ def build_release_payload(
                 fit_unsupported_ids.append(unsupported_id)
         if arch_code not in fit_arch_codes:
             fit_arch_codes.append(arch_code)
-        upload_ref = uploads_by_package.get(package.package_key)
-        if upload_ref is None:
-            if existing_app_detail is None:
-                raise ValidationError(f"package upload missing for {package.package_key}")
-            origin_index, origin_pkg = _find_existing_origin_pkg(
-                existing_origin_pkgs,
-                package=package,
-                package_info=package_info,
-            )
-            origin_pkg["pkgChannel"] = origin_pkg.get("pkgChannel") or package.pkg_channel or None
-            origin_pkg["sums"] = origin_pkg.get("sums", 0) or 0
-            origin_pkg["upload_time"] = origin_pkg.get("upload_time") or _upload_time_label()
-        else:
-            origin_pkg = {
-                "pkg_mode": 0,
-                "pkgChannel": package.pkg_channel or None,
-                "sums": 0,
-                "pkg_size": package_info.pkg_size,
-                "sha256": package_info.sha256,
-                "file_save_key": upload_ref.file_save_key,
-                "progressPercent": 100,
-                "upload_time": _upload_time_label(),
-            }
         origin_pkg.update(
             {
                 "pkg_name": package_info.pkg_name,
                 "pkg_version": package_info.pkg_version,
                 "pkg_arch": arch_code,
                 "pkgArch": arch_label,
-                "pkgType": PKG_TYPE_MAP[(package.package_family, package.package_format)],
                 "index": index,
                 "system_platform": sup_sys_codes,
                 "supSys": ",".join(sup_sys_codes),
