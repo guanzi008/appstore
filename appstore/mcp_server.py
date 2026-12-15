@@ -974,7 +974,8 @@ def _tool_submit_app_update(params: dict[str, Any]) -> dict[str, Any]:
     login = _store_login(params)
     cache = load_or_sync_capabilities(login.client, cache_dir=DEFAULT_CACHE_DIR)
     group, _ = _prepare_app_update(params, detail_id=detail_id, client=login.client, cache=cache)
-    if bool(group["draft_detail_id"]) != (operation != "submit_update"):
+    is_draft = bool(group["draft_detail_id"])
+    if operation != "save_draft" and is_draft != (operation == "submit_draft"):
         raise MCPError("选中的版本状态与操作不匹配，请刷新版本再选择更新或草稿操作。")
     plan, targets = _group_payload_to_plan(group, save_draft=operation == "save_draft")
     submission = submit_applications_batch(
@@ -984,6 +985,8 @@ def _tool_submit_app_update(params: dict[str, Any]) -> dict[str, Any]:
     report = _submission_result_to_json(submission)
     return _result_payload({
         "detail_id": detail_id, "operation": operation, "exit_code": int(bool(report["failure_count"])),
+        "saved_draft": operation == "save_draft" and not report["failure_count"],
+        "draft_detail_id": submission.draft_detail_id,
         "report": report["rows"], **{key: value for key, value in report.items() if key != "rows"},
     }, summary="save_draft completed" if operation == "save_draft" else "submit_app_update completed")
 
@@ -1729,11 +1732,11 @@ TOOLS: dict[str, MCPTool] = {
     ),
     "submit_app_update": MCPTool(
         name="submit_app_update",
-        description="按 detail_id 更新指定版本。支持换包、只改资料或系统线、保存原草稿和送审原草稿。先用 prepare_app_update 查看计划。",
+        description="按 detail_id 更新指定版本。可以送审、将更新存成线上草稿，或继续编辑已有草稿。先用 prepare_app_update 查看计划。",
         input_schema={"type": "object", "properties": {
             **_UPDATE_FIELDS,
             "operation": {"type": "string", "enum": ["submit_update", "save_draft", "submit_draft"],
-                          "description": "分别对应提交已有应用更新、保存原草稿和把原草稿送审。"},
+                          "description": "submit_update 送审已有应用更新。save_draft 将更新存为线上草稿或保存现有草稿。submit_draft 将已有草稿送审。"},
             "output_dir": {"type": "string", "description": "报告存放的父目录。"},
         }, "required": ["detail_id", "operation"], "additionalProperties": False},
         handler=_tool_submit_app_update,

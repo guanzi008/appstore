@@ -99,6 +99,7 @@ class SubmissionResult:
     output_dir: Path
     report_path: Path
     rows: tuple[dict, ...]
+    draft_detail_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -840,6 +841,7 @@ def submit_applications_batch(
         raise RuntimeError("no package groups available for batch submission")
     _log(log, f"开始批量提交，共 {len(plans)} 个应用组。")
     all_rows: list[dict] = []
+    saved_draft_id = ""
     next_row_id = 1
     for index, plan in enumerate(plans, start=1):
         package_group = plan.package_group
@@ -850,7 +852,7 @@ def submit_applications_batch(
         group_targets = tuple(option for option in selected_targets if option.package_path in package_paths)
         group_output_dir = output_dir / f"{index:02d}-{_safe_output_name(package_group.pkg_name)}-{_safe_output_name(package_group.pkg_version)}"
         try:
-            if (plan.expected_draft_id or plan.save_draft or plan.removed_draft_package_ids) and (
+            if (plan.expected_draft_id or plan.removed_draft_package_ids) and (
                 resolved_mode != "update" or plan.selected_match is None
             ):
                 raise RuntimeError("请先打开要编辑的草稿。")
@@ -879,6 +881,8 @@ def submit_applications_batch(
                     log=log,
                 )
             all_rows.extend(_renumber_submission_rows(result.rows, start_row_id=next_row_id))
+            if len(plans) == 1:
+                saved_draft_id = result.draft_detail_id
         except Exception as exc:
             message = str(exc).strip() or exc.__class__.__name__
             _log(log, f"[{index}/{len(plans)}] 失败：{message}")
@@ -897,6 +901,7 @@ def submit_applications_batch(
         output_dir=output_dir,
         report_path=report_path,
         rows=tuple(all_rows),
+        draft_detail_id=saved_draft_id,
     )
 
 
@@ -958,7 +963,7 @@ def _submit_batch_update_plan(
     existing_app_detail = fetch_existing_app_detail(login.client, match, log=log)
     draft_id = draft_detail_id(existing_app_detail)
     expected_draft_id = plan.expected_draft_id
-    if not expected_draft_id and (plan.save_draft or plan.removed_draft_package_ids):
+    if not expected_draft_id and plan.removed_draft_package_ids:
         expected_draft_id = match.detail_id
     if expected_draft_id and (draft_id != expected_draft_id or match.detail_id != expected_draft_id):
         raise RuntimeError("草稿状态已变化，请重新打开应用后重试。")
@@ -1139,6 +1144,7 @@ def _submit_batch_new_plan(
         cpu_clip_codes=plan.cpu_clip_codes,
         motherboard_codes=plan.motherboard_codes,
         log=log,
+        save_draft=plan.save_draft,
     )
 
 
@@ -1377,7 +1383,7 @@ def _submit_grouped_release(
     elif existing_app_detail is None:
         raise RuntimeError("new app submission requires icon and screenshots")
 
-    _log(log, "保存现有草稿。" if save_draft else "提交应用信息到商店。")
+    _log(log, "保存线上草稿。" if save_draft else "提交应用信息到商店。")
     response = submit_grouped_release(
         client=login.client,
         validated_release=validated_release,
@@ -1400,11 +1406,18 @@ def _submit_grouped_release(
         target_app_id=target_app_id,
     )
     report_path = _write_submission_report(output_dir, rows)
-    _log(log, f"提交完成，报告已写入 {report_path}")
+    saved_draft_id = ""
+    if save_draft:
+        data = extract_detail_data(response)
+        saved_draft_id = draft_detail_id(existing_app_detail) or draft_detail_id(response) or str(
+            data.get("draft_detail_id") or data.get("detail_id") or ""
+        ).strip()
+    _log(log, f"{'线上草稿已保存' if save_draft else '提交完成'}，报告已写入 {report_path}")
     return SubmissionResult(
         output_dir=output_dir,
         report_path=report_path,
         rows=tuple(rows),
+        draft_detail_id=saved_draft_id,
     )
 
 

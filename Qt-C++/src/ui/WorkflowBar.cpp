@@ -65,7 +65,8 @@ WorkflowBar::WorkflowBar(QWidget *parent)
     m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     layout->addWidget(m_statusLabel, 1, Qt::AlignVCenter);
 
-    m_saveDraftButton = new QPushButton(QStringLiteral("保存草稿"), this);
+    m_saveDraftButton = new QPushButton(QStringLiteral("保存线上草稿"), this);
+    m_saveDraftButton->setToolTip(QStringLiteral("保存到商店，在「我的应用」继续编辑。"));
     m_saveDraftButton->setFixedHeight(38);
     m_saveDraftButton->setCursor(Qt::PointingHandCursor);
     connect(m_saveDraftButton, &QPushButton::clicked, this, &WorkflowBar::draftSaveRequested);
@@ -125,10 +126,10 @@ void WorkflowBar::setBusy(bool busy)
     m_submitButton->setEnabled(!busy);
 }
 
-void WorkflowBar::setPublishControlsVisible(bool visible, bool draft)
+void WorkflowBar::setPublishControlsVisible(bool visible)
 {
     m_steps->setVisible(visible);
-    m_saveDraftButton->setVisible(visible && draft);
+    m_saveDraftButton->setVisible(visible);
     m_submitButton->setVisible(visible);
     setFixedHeight(visible ? 56 : 44);
     layout()->activate();

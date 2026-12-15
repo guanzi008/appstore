@@ -319,8 +319,6 @@ def build_release_payload(
     current_package_notes: dict[str, str] | None = None,
 ) -> dict:
     draft_id = draft_detail_id(existing_app_detail)
-    if save_draft and not draft_id:
-        raise ValidationError("请选择要保存的现有草稿。")
     fit_system_codes: list[str] = []
     fit_baseline_ids: list[str] = []
     fit_unsupported_ids: list[str] = []
@@ -610,4 +608,6 @@ def submit_grouped_release(
     draft_id = draft_detail_id(existing_app_detail)
     if draft_id:
         return client.update_draft(draft_id, payload)
+    if save_draft:
+        return client.create_draft(payload)
     return client.submit_payload(payload)

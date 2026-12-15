@@ -519,7 +519,7 @@ class MCPServerTests(unittest.TestCase):
         )
         client = Mock()
         client.get_app_detail.return_value = {
-            "app_basic_info": {"id": "draft-a", "app_id": "app-a", "status": -99, "category_id": 1, "region": "1"},
+            "app_basic_info": {"id": "draft-a", "status": -99, "category_id": 1, "region": "1"},
             "app_lan_infos": [{"lan": "zh_CN", "name": "测试应用", "update_desc": "保留通用说明"}],
             "app_origin_pkgs": [{
                 "id": key, "pkg_name": "org.example.demo", "pkg_version": "1.0.0.0", "pkg_arch": arch,
@@ -527,7 +527,7 @@ class MCPServerTests(unittest.TestCase):
             } for key, arch in (("arm-row", "3"), ("old-loong-row", "5"), ("new-loong-row", "6"))],
         }
         client.upload_file_bytes.return_value = UploadedFileRef("temppkg", "replacement-file", 22, "hash")
-        client.update_draft.return_value = {"datas": {"app_id": "app-a"}}
+        client.update_draft.return_value = {"status": 200}
         login = LoginContext(client, "fixture", None, "cached", False)
         with tempfile.TemporaryDirectory() as directory:
             package = Path(directory) / "replacement.uab"
@@ -544,6 +544,8 @@ class MCPServerTests(unittest.TestCase):
             ):
                 preview = mcp_server._tool_prepare_app_update(request)["structuredContent"]
                 client.update_draft.assert_not_called()
+                self.assertEqual(preview["app_id"], "")
+                self.assertEqual(preview["draft_detail_id"], "draft-a")
                 self.assertEqual({p["arch"] for p in preview["packages"]}, {"loongarch64", "loong64"})
                 self.assertEqual(preview["packages_without_targets"], [])
                 for operation, operate_type in (("save_draft", -99), ("submit_draft", 52)):
@@ -552,6 +554,8 @@ class MCPServerTests(unittest.TestCase):
                     revision, payload = client.update_draft.call_args.args
                     self.assertEqual((revision, payload["operate_type"]), ("draft-a", operate_type))
                     detail = payload["app_info"]
+                    self.assertNotIn("app_id", detail["app_basic_info"])
+                    self.assertEqual(result["structuredContent"]["saved_draft"], operation == "save_draft")
                     files = {row["id"]: row["file_save_key"] for row in detail["app_origin_pkgs"]}
                     self.assertEqual(files, {"old-loong-row": "replacement-file", "new-loong-row": "new-loong-row"})
                     zh = next(row for row in detail["app_lan_infos"] if row["lan"] == "zh_CN")
@@ -575,19 +579,22 @@ class MCPServerTests(unittest.TestCase):
             }],
         }
         client.submit_payload.return_value = {"datas": {"app_id": "app-a"}}
+        client.create_draft.return_value = {"status": 200, "datas": {"detail_id": "draft-b", "app_id": "app-a"}}
         with (
             tempfile.TemporaryDirectory() as directory,
             patch("appstore.mcp_server._store_login", return_value=LoginContext(client, "fixture", None, "cached", False)),
             patch("ui.backend.load_or_sync_capabilities", return_value=cache),
         ):
             preview = mcp_server._tool_prepare_app_update({"detail_id": "revision-a"})["structuredContent"]
-            result = mcp_server._tool_submit_app_update({
-                "detail_id": "revision-a", "operation": "submit_update", "output_dir": directory,
+            request = {
+                "detail_id": "revision-a", "output_dir": directory,
                 "metadata": {"short_desc_zh": "新简介"}, "targets": [{
                     "package_path": preview["packages"][0]["path"], "system_line_code": "2", "selected": True,
                     "baseline_ids": ["121"],
                 }],
-            })
+            }
+            result = mcp_server._tool_submit_app_update({**request, "operation": "submit_update"})
+            saved = mcp_server._tool_submit_app_update({**request, "operation": "save_draft"})["structuredContent"]
         self.assertFalse(result["isError"], result)
         payload, = client.submit_payload.call_args.args
         self.assertEqual(payload["app_id"], "app-a")
@@ -595,6 +602,12 @@ class MCPServerTests(unittest.TestCase):
         package, = payload["app_info"]["app_origin_pkgs"]
         self.assertEqual(package["file_save_key"], "online-file")
         self.assertEqual(package["baseline"], [{"system_platform": 2, "id": "121"}])
+        self.assertEqual((saved["exit_code"], saved["saved_draft"], saved["draft_detail_id"]), (0, True, "draft-b"))
+        client.submit_payload.assert_called_once()
+        client.create_draft.assert_called_once()
+        draft_payload, = client.create_draft.call_args.args
+        self.assertEqual(draft_payload["operate_type"], -99)
+        self.assertEqual(draft_payload["app_info"], payload["app_info"])
         client.upload_file_bytes.assert_not_called()
         client.update_draft.assert_not_called()
 

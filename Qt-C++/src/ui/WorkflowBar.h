@@ -33,7 +33,7 @@ public:
     void setStepStates(StepState parse, StepState capture, StepState wait, StepState submit);
     void setStatusText(const QString &text);
     void setBusy(bool busy);
-    void setPublishControlsVisible(bool visible, bool draft);
+    void setPublishControlsVisible(bool visible);
 
 signals:
     void submitRequested();

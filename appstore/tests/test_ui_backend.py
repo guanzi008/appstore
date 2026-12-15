@@ -45,6 +45,7 @@ from ui.cpp_bridge import (
     command_get_app_workflow,
     command_login_credentials,
     command_save_preferences,
+    command_submit,
 )
 
 
@@ -1685,6 +1686,54 @@ class UiBackendBatchSubmitTests(unittest.TestCase):
 
         self.assertEqual(submit_mock.call_args.kwargs["assets"].icon_path, icon_path)
         self.assertEqual(submit_mock.call_args.kwargs["assets"].screenshot_paths, (screen_1, screen_2, screen_3))
+
+    def test_desktop_saves_a_new_application_to_the_store_as_a_draft(self) -> None:
+        cache = CapabilityCache(
+            generated_at="2026-12-15T00:00:00+08:00", linglong_system_lines={},
+            deb_system_lines={"11": SystemLine("11", "社区版V23", "deb")}, baseline_options={},
+        )
+        client = Mock()
+        client.fetch_dev_info.return_value = {"dev_name": "测试开发者"}
+        client.create_draft.return_value = {"status": 200}
+        client.upload_file_bytes.side_effect = lambda filename, data, upload_type: UploadedFileRef(
+            upload_type, filename, len(data), "sha",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "demo_1.0_amd64.deb"
+            screenshots = [root / f"shot{index}.png" for index in range(3)]
+            icon = root / "icon.png"
+            for path in (package, icon, *screenshots):
+                path.write_bytes(b"file")
+            group = {
+                "key": "demo|deb", "submission_mode": "new", "category_id": "1",
+                "app_name_zh": "测试应用", "short_desc_zh": "简介", "full_desc_zh": "详情",
+                "packages": [{"path": str(package)}], "region_codes": ["1"],
+                "icon_path": str(icon), "screenshot_paths": [str(path) for path in screenshots],
+                "assets_preprocessed": True,
+                "targets": [{"package_path": str(package), "code": "11", "selected": True}],
+            }
+            with (
+                patch("ui.cpp_bridge.try_restore_cached_login", return_value=LoginContext(client, "test", None, "cached", False)),
+                patch("ui.cpp_bridge.load_or_sync_capabilities", return_value=cache),
+                patch("ui.cpp_bridge.analyze_package_group", return_value=_make_package_group(package, pkg_name="demo")),
+                patch("ui.cpp_bridge._load_categories", return_value=[]),
+            ):
+                result = command_submit({"groups": [group], "save_draft": True, "output_dir": str(root / "out")})
+        self.assertTrue(result["saved_draft"])
+        self.assertEqual(result["draft_detail_id"], "")
+        self.assertEqual(result["report"]["failure_count"], 0, result["report"]["rows"])
+        client.create_draft.assert_called_once()
+        client.submit_payload.assert_not_called()
+        client.update_draft.assert_not_called()
+        payload, = client.create_draft.call_args.args
+        self.assertEqual(payload["operate_type"], -99)
+        self.assertNotIn("app_id", payload)
+        info = payload["app_info"]
+        self.assertNotIn("id", info["app_basic_info"])
+        self.assertEqual(info["app_origin_pkgs"][0]["file_save_key"], package.name)
+        self.assertEqual(info["app_lan_infos"][0]["icon_save_key"], icon.name)
+        self.assertEqual(len(info["app_lan_infos"][0]["appScreenShotList"]), 3)
 
     def test_build_localized_lan_texts_uses_manual_english_when_auto_disabled(self) -> None:
         localized = _build_localized_lan_texts(

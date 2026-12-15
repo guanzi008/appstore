@@ -689,7 +689,6 @@ def _online_group_from_detail(match: StoreAppMatch, existing_app_detail: dict, d
     motherboard_codes = _dedupe(_code_items(fit_info.get("motherboard")))
     app_name = str(defaults.get("app_name_zh", "") or match.app_name or match.pkg_name).strip()
     developer_name = str(defaults.get("developer_name", "") or "").strip()
-    pkg_name = match.pkg_name or str(data.get("pkg_name", "") or "").strip() or app_name
     icon_path = str(defaults.get("icon_path", "") or "").strip()
     packages = _online_packages_from_detail(
         match,
@@ -698,6 +697,9 @@ def _online_group_from_detail(match: StoreAppMatch, existing_app_detail: dict, d
         package_format=package_format,
         capability_cache=capability_cache,
         icon_path=icon_path,
+    )
+    pkg_name = match.pkg_name or str(data.get("pkg_name") or "").strip() or next(
+        (package["pkg_name"] for package in packages if package["pkg_name"]), app_name,
     )
     version_values = _dedupe([package["version"] for package in packages])
     if packages:
@@ -934,7 +936,7 @@ def build_revision_update_group(
         *(_origin_pkg_value(package, "pkg_name", "pkgName", "packageName") for package in data.get("app_origin_pkgs") or ()
           if isinstance(package, dict)),
     ])
-    if not app_id or not package_names:
+    if (not app_id and not draft_detail_id(detail)) or not package_names:
         raise ValueError("版本记录缺少应用 ID 或包名。")
     pkg_name = package_names[0]
     defaults = build_existing_detail_editor_defaults(detail, fallback_name=pkg_name)
@@ -1470,20 +1472,24 @@ def _group_payload_to_targets(group_payload: dict) -> tuple[SystemTargetOption, 
 
 
 def _group_payload_to_selected_match(group_payload: dict) -> StoreAppMatch | None:
+    draft_id = str(group_payload.get("draft_detail_id") or "").strip()
     selected_id = str(group_payload.get("selected_match_app_id", "")).strip()
     matches = group_payload.get("existing_matches", [])
     if not selected_id and len(matches) == 1 and isinstance(matches[0], dict):
         selected_id = str(matches[0].get("app_id", "")).strip()
-    if not selected_id:
+    if not selected_id and not draft_id:
         return None
     for match_payload in matches:
         if not isinstance(match_payload, dict):
             continue
-        if str(match_payload.get("app_id", "")).strip() != selected_id:
+        app_id = str(match_payload.get("app_id") or "").strip()
+        detail_id = str(match_payload.get("detail_id") or "").strip()
+        match_id = detail_id if draft_id else app_id
+        if match_id != (draft_id or selected_id):
             continue
         return StoreAppMatch(
-            app_id=selected_id,
-            detail_id=str(match_payload.get("detail_id", "")).strip(),
+            app_id=app_id,
+            detail_id=detail_id,
             pkg_name=str(match_payload.get("pkg_name", "")).strip(),
             app_name=str(match_payload.get("app_name", "")).strip(),
             package_family=str(match_payload.get("package_family", "")).strip(),
@@ -2198,13 +2204,16 @@ def command_submit(payload: dict) -> dict:
         output_dir=output_dir,
         log=logs.append,
     )
+    draft_id = submission.draft_detail_id
+    if not draft_id and len(selected_groups) == 1:
+        draft_id = selected_groups[0].get("draft_detail_id", "")
     return {
         "login": _login_to_json(login_context),
         "capabilities": _capability_cache_to_json(capability_cache),
         "categories": _load_categories(login_context),
         "report": _submission_result_to_json(submission),
         "saved_draft": save_draft,
-        "draft_detail_id": selected_groups[0].get("draft_detail_id", "") if len(selected_groups) == 1 else "",
+        "draft_detail_id": draft_id,
         "submitted_group_count": len(plans),
         "logs": logs,
     }

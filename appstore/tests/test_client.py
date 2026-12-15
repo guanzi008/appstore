@@ -557,6 +557,25 @@ class ClientSessionTests(unittest.TestCase):
         self.assertTrue(url.endswith("/store-dev-app/app"))
         self.assertEqual(request, {"json": payload, "timeout": REQUEST_TIMEOUT})
 
+    def test_create_draft_posts_the_store_save_operation(self) -> None:
+        session = _FakeSession([_FakeResponse(json_data={"status": 200})])
+        client = AppStoreClient(session=session)
+        app_info = {"app_basic_info": {"pkgInstallMode": 1}}
+        with self.assertRaises(PayloadBuildError):
+            client.create_draft({"operate_type": 52, "app_info": app_info})
+        with self.assertRaises(PayloadBuildError):
+            client.create_draft({"operate_type": -99, "app_info": {
+                "app_basic_info": {"id": "existing-draft", "status": -99},
+            }})
+        self.assertEqual(session.calls, [])
+
+        payload = {"operate_type": -99, "app_info": app_info}
+        self.assertEqual(client.create_draft(payload), {"status": 200})
+        method, url, request = session.calls[0]
+        self.assertEqual(method, "POST")
+        self.assertTrue(url.endswith("/store-dev-app/app"))
+        self.assertEqual(request, {"json": payload, "timeout": REQUEST_TIMEOUT})
+
     def test_build_requests_session_ignores_refresh_tokens_for_api_headers(self) -> None:
         session = build_requests_session(
             local_storage={

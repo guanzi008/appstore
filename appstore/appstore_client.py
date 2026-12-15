@@ -10,6 +10,7 @@ from appstore.models import AppRecord, DebPackageInfo, ReleaseRecord, UploadedFi
 from appstore.platforms import resolve_store_arch, resolve_store_platform, store_package_kind
 from appstore.store_login import BASE, ORIGIN, AuthenticationError, login_store_cookies
 from appstore.update_payload import (
+    DRAFT_STATUS,
     baseline_id_objects,
     baseline_system_id_objects,
     build_reused_basic_info,
@@ -741,6 +742,14 @@ class AppStoreClient:
 
     def submit_payload(self, payload: dict) -> dict:
         return self._write_app_payload(payload, "submit_app")
+
+    def create_draft(self, payload: dict) -> dict:
+        if str(payload.get("operate_type")) != DRAFT_STATUS or draft_detail_id(payload.get("app_info")):
+            raise PayloadBuildError("创建线上草稿需要使用草稿保存操作。")
+        response = self._write_app_payload(payload, "create_draft")
+        if response.get("status") != 200:
+            raise AppStoreProtocolError("商店未确认保存结果，请刷新我的应用查看草稿。")
+        return response
 
     def update_draft(self, detail_id: str, payload: dict) -> dict:
         if not detail_id or draft_detail_id(payload.get("app_info")) != detail_id:

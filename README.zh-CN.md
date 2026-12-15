@@ -90,7 +90,7 @@ jobs:
 
 - `inspect_packages` 支持 `.deb`、`.uab` 和 `.layer`，区分 `loongarch64` 和 `loong64`。`sync_capabilities` 刷新商店能力缓存，`get_capabilities` 按包类型和架构查询系统线和可选版本。
 - `list_my_apps` 返回应用和草稿的商店 ID（`app_id`）和版本记录 ID（`detail_id`）。`get_app_workflow` 按商店 ID 查询历次更新，按版本记录 ID 查询审核步骤。`get_app_history_notes` 按版本记录 ID 读取原始更新说明。
-- 更新指定版本时，用 `prepare_app_update` 传入 `detail_id` 预览换包、资料和系统线，再将同一组修改传给 `submit_app_update`。将 `operation` 设为 `submit_update` 提交更新、`save_draft` 保存原草稿或 `submit_draft` 送审原草稿。`delete_draft` 删除选中的草稿。
+- 更新指定版本时，用 `prepare_app_update` 传入 `detail_id` 预览换包、资料和系统线，再将同一组修改传给 `submit_app_update`。`submit_update` 送审更新，`save_draft` 将更新存为线上草稿或保存现有草稿，`submit_draft` 将现有草稿送审。用 `list_my_apps` 查找草稿记录，`delete_draft` 删除选中的草稿。
 - 同包名同类型的多个包可一起导入，版本和架构可以不同。用 `targets` 为各包分配系统线。新包接管同架构的重叠范围，其他线上范围保留。
 - 撤回审核时，从应用列表或更新记录中选取 `can_withdraw_review` 为 `true` 的版本，将其 `detail_id` 传给 `withdraw_app_review`。
 - `preprocess_assets` 按桌面规则处理图标和截图。`start_capture_packages` 默认在本机安装应用，在虚拟显示器里截图。用返回的 `job_id` 调用 `get_job_status` 查看状态、截图路径和报告。`capture_packages` 是同步入口。

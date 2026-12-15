@@ -299,7 +299,15 @@ QString selectedMatchId(const QJsonObject &group)
 
 bool groupTargetsExistingApp(const QJsonObject &group)
 {
-    return group.value(QStringLiteral("online_only")).toBool(false) || !selectedMatchId(group).isEmpty();
+    return group.value(QStringLiteral("online_only")).toBool(false) || !selectedMatchId(group).isEmpty()
+        || !group.value(QStringLiteral("draft_detail_id")).toString().isEmpty();
+}
+
+QString onlineAppId(const QJsonObject &app)
+{
+    const bool draft = app.value(QStringLiteral("is_draft")).toBool()
+        || app.value(QStringLiteral("status")).toString() == QStringLiteral("-99");
+    return AppJson::stringValue(app, QStringLiteral("app_id"), draft ? QString() : app.value(QStringLiteral("id")).toString());
 }
 
 int submissionTotalCount(const QJsonObject &report)
@@ -759,8 +767,7 @@ void MainWindow::buildUi()
     connect(m_workflowBar, &WorkflowBar::draftSaveRequested, this, [this]() { submitCurrentGroup(true); });
     workspaceLayout->addWidget(m_workflowBar);
     connect(m_workspaceTabs, &QTabWidget::currentChanged, this, [this]() {
-        m_workflowBar->setPublishControlsVisible(m_workspaceTabs->currentWidget() == m_publishPage,
-            !m_currentGroup.value(QStringLiteral("draft_detail_id")).toString().isEmpty());
+        m_workflowBar->setPublishControlsVisible(!m_currentGroup.isEmpty() && m_workspaceTabs->currentWidget() == m_publishPage);
     });
     renderCurrentGroup();
 }
@@ -777,6 +784,9 @@ void MainWindow::runBridgeCommand(const QString &command, const QJsonObject &pay
         return;
     }
     m_bridge->callAsync(command, payload, timeoutMs);
+    if (command == QStringLiteral("submit") && payload.value(QStringLiteral("save_draft")).toBool()) {
+        m_workflowBar->setStatusText(QStringLiteral("正在保存线上草稿…"));
+    }
 }
 
 void MainWindow::handleBridgeStarted(const QString &command)
@@ -1015,16 +1025,17 @@ void MainWindow::handleBridgeFinished(const QString &command, const QJsonObject 
         }
         m_sidebar->setTaskState(QStringLiteral("submit"), QStringLiteral("done"), QStringLiteral("当前应用"));
         m_workflowBar->setStepStates(StepState::Done, StepState::Done, StepState::Done, StepState::Done);
-        const QString title = savedDraft ? QStringLiteral("草稿已保存") : QStringLiteral("提交完成");
+        const QString title = savedDraft ? QStringLiteral("线上草稿已保存") : QStringLiteral("提交完成");
         m_workflowBar->setStatusText(QStringLiteral("%1，报告：%2").arg(title, reportPath));
         const QString detailId = data.value(QStringLiteral("draft_detail_id")).toString();
-        if (!detailId.isEmpty()) {
-            if (detailId == m_currentGroup.value(QStringLiteral("draft_detail_id")).toString()) {
+        if (savedDraft || !detailId.isEmpty()) {
+            if (savedDraft || detailId == m_currentGroup.value(QStringLiteral("draft_detail_id")).toString()) {
                 clearCurrentWorkspace(true, title);
             }
             listMyApps();
         }
-        QMessageBox::information(this, title, QStringLiteral("%1。\n报告：%2").arg(title, reportPath));
+        const QString message = savedDraft ? QStringLiteral("可在「我的应用」继续编辑这份草稿。") : title + QStringLiteral("。");
+        QMessageBox::information(this, title, QStringLiteral("%1\n报告：%2").arg(message, reportPath));
         return;
     }
 }
@@ -1193,8 +1204,7 @@ void MainWindow::renderCurrentGroup()
         m_workspaceTabs->setCurrentWidget(m_metadataPanel);
     }
     m_workspacePages->setCurrentWidget(hasGroup ? static_cast<QWidget *>(m_workspaceTabs) : m_homePage);
-    m_workflowBar->setPublishControlsVisible(hasGroup && m_workspaceTabs->currentWidget() == m_publishPage,
-        !m_currentGroup.value(QStringLiteral("draft_detail_id")).toString().isEmpty());
+    m_workflowBar->setPublishControlsVisible(hasGroup && m_workspaceTabs->currentWidget() == m_publishPage);
     const QJsonArray packages = m_currentGroup.value(QStringLiteral("packages")).toArray();
     m_publishSummaryLabel->setText(QStringLiteral("%1 · %2 个安装包").arg(displayName).arg(packages.size()));
     QStringList review{QStringLiteral("已加载 %1 张截图").arg(m_currentGroup.value(QStringLiteral("screenshot_paths")).toArray().size())};
@@ -1324,15 +1334,17 @@ QJsonObject MainWindow::groupWithSelectedOnlineApp(QJsonObject group) const
         return group;
     }
 
-    const QString appId = AppJson::stringValue(m_selectedOnlineApp, QStringLiteral("app_id"), m_selectedOnlineApp.value(QStringLiteral("id")).toString());
-    if (appId.isEmpty()) {
+    const QString appId = onlineAppId(m_selectedOnlineApp);
+    const QString detailId = AppJson::stringValue(m_selectedOnlineApp, QStringLiteral("detail_id"), m_selectedOnlineApp.value(QStringLiteral("id")).toString());
+    if (detailId.isEmpty()) {
         return group;
     }
+    const QString currentDraftId = m_currentGroup.value(QStringLiteral("draft_detail_id")).toString();
+    const bool sameApp = currentDraftId.isEmpty() ? selectedMatchId(m_currentGroup) == appId : currentDraftId == detailId;
     if (groupHasPackages(group) && m_currentGroup.value(QStringLiteral("online_only")).toBool(false)
-        && selectedMatchId(m_currentGroup) == appId) {
+        && sameApp) {
         group = copyEditableOnlineFields(group, m_currentGroup);
     }
-    const QString detailId = AppJson::stringValue(m_selectedOnlineApp, QStringLiteral("detail_id"), m_selectedOnlineApp.value(QStringLiteral("id")).toString());
     const QString pkgName = m_selectedOnlineApp.value(QStringLiteral("pkg_name")).toString().trimmed();
     const QString appName = m_selectedOnlineApp.value(QStringLiteral("app_name")).toString().trimmed();
     const QString status = m_selectedOnlineApp.value(QStringLiteral("status")).toString().trimmed();
@@ -1349,7 +1361,9 @@ QJsonObject MainWindow::groupWithSelectedOnlineApp(QJsonObject group) const
     QJsonArray matches = group.value(QStringLiteral("existing_matches")).toArray();
     bool replaced = false;
     for (int index = 0; index < matches.size(); ++index) {
-        if (matches.at(index).toObject().value(QStringLiteral("app_id")).toString() == appId) {
+        const QJsonObject existing = matches.at(index).toObject();
+        if (existing.value(QStringLiteral("detail_id")).toString() == detailId
+            || (!appId.isEmpty() && existing.value(QStringLiteral("app_id")).toString() == appId)) {
             matches[index] = match;
             replaced = true;
             break;
@@ -2139,7 +2153,7 @@ void MainWindow::selectOnlineApp(const QJsonObject &app)
     }
 
     QJsonObject match;
-    match.insert(QStringLiteral("app_id"), AppJson::stringValue(app, QStringLiteral("app_id"), app.value(QStringLiteral("id")).toString()));
+    match.insert(QStringLiteral("app_id"), onlineAppId(app));
     match.insert(QStringLiteral("detail_id"), AppJson::stringValue(app, QStringLiteral("detail_id"), app.value(QStringLiteral("id")).toString()));
     match.insert(QStringLiteral("pkg_name"), app.value(QStringLiteral("pkg_name")).toString().trimmed());
     match.insert(QStringLiteral("app_name"), appName);
@@ -2188,9 +2202,6 @@ void MainWindow::submitCurrentGroup(bool saveDraft)
     const QJsonObject group = normalizedGroup(groupWithSelectedOnlineApp(currentGroupFromUi()));
     if (group.isEmpty()) {
         QMessageBox::information(this, QStringLiteral("未选择应用"), QStringLiteral("请先选择我的应用，或拖入并解析包文件。"));
-        return;
-    }
-    if (saveDraft && group.value(QStringLiteral("draft_detail_id")).toString().isEmpty()) {
         return;
     }
     if (!groupHasPackages(group) && !groupTargetsExistingApp(group)) {
